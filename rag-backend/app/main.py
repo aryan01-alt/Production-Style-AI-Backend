@@ -1,0 +1,83 @@
+from scalar_fastapi import get_scalar_api_reference
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
+from google.genai import errors as genai_errors
+
+from app.rag_service import (
+    ask_stream,
+    ask_structured,
+    delete_document,
+    ingest_document,
+    list_documents,
+)
+from app.schemas import AskRequest, AskResponse, DocumentInfo, UploadResponse
+
+app = FastAPI(
+    title="Production RAG AI Backend",
+    version="1.0.0",
+    docs_url=None,
+    redoc_url=None,
+)
+
+@app.get("/docs", include_in_schema=False)
+def scalar_docs():
+    return get_scalar_api_reference(
+        openapi_url=app.openapi_url or "/openapi.json",
+        title=app.title,
+    )
+
+
+@app.exception_handler(genai_errors.APIError)
+def gemini_error_handler(request, exc: genai_errors.APIError):
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(
+        status_code=502,
+        content={"detail": f"Upstream Gemini API error: {exc.message}"},
+    )
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
+
+@app.post("/upload", response_model=UploadResponse)
+def upload_file(file: UploadFile = File(...)):
+    if not file.filename or not file.filename.lower().endswith((".pdf", ".txt")):
+        raise HTTPException(status_code=400, detail="Only .pdf and .txt files are supported.")
+
+    file_bytes = file.file.read()
+    chunks_indexed = ingest_document(file_bytes, file.filename)
+
+    if chunks_indexed == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not extract text from file (scanned PDFs need OCR).",
+        )
+    return UploadResponse(filename=file.filename, chunks_indexed=chunks_indexed)
+
+
+@app.get("/documents", response_model=list[DocumentInfo])
+def get_documents():
+    return list_documents()
+
+
+@app.delete("/documents/{filename}")
+def remove_document(filename: str):
+    deleted = delete_document(filename)
+    if deleted == 0:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return {"filename": filename, "chunks_deleted": deleted}
+
+
+@app.post("/ask", response_model=AskResponse)
+def ask_question(payload: AskRequest):
+    return ask_structured(payload.question, payload.top_k)
+
+
+@app.post("/ask/stream")
+def ask_question_stream(payload: AskRequest):
+    return StreamingResponse(
+        ask_stream(payload.question, payload.top_k),
+        media_type="text/plain",
+    )
