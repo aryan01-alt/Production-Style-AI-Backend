@@ -1,0 +1,165 @@
+[
+  {
+    "question": "What was the Reliability Score and Tampering Probability obtained in Table II?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      7
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "What was the Metadata Integrity and Authenticity Confidence obtained in Table II?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      7
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "What was the AI Generation Probability for the tested sample in Section V?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      7
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "Which three vision models are used for AI analysis in Section IV?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      5
+    ],
+    "type": "semantic"
+  },
+  {
+    "question": "What explainable AI technique is used to generate heatmaps in Section IV?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      5,
+      6
+    ],
+    "type": "semantic"
+  },
+  {
+    "question": "What cryptographic hashing algorithm is used to maintain evidence integrity?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      6
+    ],
+    "type": "semantic"
+  },
+  {
+    "question": "What is CustodyChainGuardian and what technology does it use?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      5
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "What does ConTrans-Detect combine to detect deepfake videos?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      5
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "What does the Multi-View Inconsistency Measurement (MVIM) network use to locate manipulated regions?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      5
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "What filename was uploaded in Fig. 6 and what was its Reliability Score in Fig. 8?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      8
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "What suspicious indicators were listed for know-the-pm.jpg in Fig. 6 and Fig. 8?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      8
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "How is Accuracy defined and calculated in Section V?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      6
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "How is Precision defined in Section V?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      6
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "How is Recall calculated in Section V?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      6
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "How is the F1-Score defined in Section V?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      6
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "What happens immediately after digital evidence is uploaded in the system workflow?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      3
+    ],
+    "type": "semantic"
+  },
+  {
+    "question": "How does the proposed platform improve over existing deepfake detection systems in Table I?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      4
+    ],
+    "type": "exact"
+  },
+  {
+    "question": "How does the system help investigators visually understand why an image was flagged?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      2,
+      6
+    ],
+    "type": "semantic"
+  },
+  {
+    "question": "Walk through the main stages of the proposed system workflow from upload to final report.",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      3,
+      4
+    ],
+    "type": "semantic"
+  },
+  {
+    "question": "What limitation is mentioned in the conclusion regarding further evaluation of the system?",
+    "expected_source": "ieee paper.pdf",
+    "expected_pages": [
+      9
+    ],
+    "type": "semantic"
+  }
+]

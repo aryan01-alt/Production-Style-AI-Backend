@@ -3,15 +3,22 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from google.genai import errors as genai_errors
 from scalar_fastapi import get_scalar_api_reference
-
 from app.rag_service import (
     ask_stream,
     ask_structured,
+    compare_modes,
     delete_document,
     ingest_document,
     list_documents,
 )
-from app.schemas import AskRequest, AskResponse, DocumentInfo, UploadResponse
+from app.schemas import (
+    AskRequest,
+    AskResponse,
+    CompareRequest,
+    CompareResponse,
+    DocumentInfo,
+    UploadResponse,
+)
 
 app = FastAPI(
     title="Production RAG AI Backend",
@@ -39,16 +46,12 @@ def gemini_error_handler(request, exc: genai_errors.APIError):
 
 @app.exception_handler(httpx.HTTPError)
 def gateway_error_handler(request, exc: httpx.HTTPError):
-    return JSONResponse(
-        status_code=502,
-        content={"detail": f"Gateway error: {exc}"},
-    )
+    return JSONResponse(status_code=502, content={"detail": f"Gateway error: {exc}"})
 
 
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
-
 
 @app.post("/upload", response_model=UploadResponse)
 def upload_file(file: UploadFile = File(...)):
@@ -81,12 +84,19 @@ def remove_document(filename: str):
 
 @app.post("/ask", response_model=AskResponse)
 def ask_question(payload: AskRequest):
-    return ask_structured(payload.question, payload.top_k)
+    return ask_structured(payload.question, payload.top_k, payload.mode)
 
 
 @app.post("/ask/stream")
 def ask_question_stream(payload: AskRequest):
     return StreamingResponse(
-        ask_stream(payload.question, payload.top_k),
+        ask_stream(payload.question, payload.top_k, payload.mode),
         media_type="text/plain",
-    )         
+    )
+
+
+@app.post("/search/compare", response_model=CompareResponse)
+def search_compare(payload: CompareRequest):
+    """Run all retrieval modes on one question and return ranked hits plus timings.
+    Used by eval/run_eval.py to compare vector, hybrid and hybrid_rerank."""
+    return compare_modes(payload.question, payload.top_k)
