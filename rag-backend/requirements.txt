@@ -8,3 +8,4 @@ chromadb==0.6.3
 pypdf==5.1.0
 scalar-fastapi==1.13.2
 httpx==0.28.1
+rank-bm25==0.2.2
