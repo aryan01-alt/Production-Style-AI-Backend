@@ -1,12 +1,10 @@
 import time
 from contextlib import asynccontextmanager
-
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from scalar_fastapi import get_scalar_api_reference
 from starlette.background import BackgroundTask
-
 from app import db
 from app.cache import TTLCache
 from app.config import settings
