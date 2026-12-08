@@ -1,0 +1,59 @@
+services:
+  llm-gateway:
+    build:
+      context: ./llm-gateway/llm-gateway
+      dockerfile: Dockerfile
+    container_name: llm-gateway
+    env_file:
+      - ./llm-gateway/llm-gateway/.env
+    environment:
+      DB_PATH: /app/data/gateway.db
+      RAG_BACKEND_URL: http://rag-backend:8000
+      RAG_URL: http://rag-backend:8000
+    ports:
+      - "9000:9000"
+    volumes:
+      - ./llm-gateway/llm-gateway/data:/app/data
+    networks:
+      - backend_net
+      - public_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  rag-backend:
+    build:
+      context: ./rag-backend
+      dockerfile: Dockerfile
+    container_name: rag-backend
+    env_file:
+      - ./rag-backend/.env
+    environment:
+      CHROMA_DIR: /app/chroma_db
+      GATEWAY_URL: http://llm-gateway:9000
+    expose:
+      - "8000"
+    volumes:
+      - ./rag-backend/chroma_db:/app/chroma_db
+    networks:
+      - backend_net
+    depends_on:
+      llm-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+networks:
+  backend_net:
+    driver: bridge
+  public_net:
+    driver: bridge
