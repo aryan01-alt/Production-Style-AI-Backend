@@ -1,7 +1,8 @@
-from scalar_fastapi import get_scalar_api_reference
+import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from google.genai import errors as genai_errors
+from scalar_fastapi import get_scalar_api_reference
 
 from app.rag_service import (
     ask_stream,
@@ -19,6 +20,7 @@ app = FastAPI(
     redoc_url=None,
 )
 
+
 @app.get("/docs", include_in_schema=False)
 def scalar_docs():
     return get_scalar_api_reference(
@@ -29,17 +31,24 @@ def scalar_docs():
 
 @app.exception_handler(genai_errors.APIError)
 def gemini_error_handler(request, exc: genai_errors.APIError):
-    from fastapi.responses import JSONResponse
-
     return JSONResponse(
         status_code=502,
         content={"detail": f"Upstream Gemini API error: {exc.message}"},
     )
 
 
+@app.exception_handler(httpx.HTTPError)
+def gateway_error_handler(request, exc: httpx.HTTPError):
+    return JSONResponse(
+        status_code=502,
+        content={"detail": f"Gateway error: {exc}"},
+    )
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
+
 
 @app.post("/upload", response_model=UploadResponse)
 def upload_file(file: UploadFile = File(...)):
@@ -80,4 +89,4 @@ def ask_question_stream(payload: AskRequest):
     return StreamingResponse(
         ask_stream(payload.question, payload.top_k),
         media_type="text/plain",
-    )
+    )         

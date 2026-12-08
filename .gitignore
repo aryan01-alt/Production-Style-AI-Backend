@@ -1,0 +1,32 @@
+# Virtual environments (root and nested)
+venv/
+**/venv/
+.venv/
+**/.venv/
+
+# Secrets & environment files
+.env
+**/.env
+!.env.example
+!**/.env.example
+
+# Local databases & vector stores
+chroma_db/
+**/chroma_db/
+data/
+**/data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Python & IDE caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.vscode/
+.idea/
+
+# Temporary test files
+test.txt

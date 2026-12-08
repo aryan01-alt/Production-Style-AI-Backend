@@ -4,6 +4,7 @@ from collections import Counter
 from typing import Any, Generator, cast
 
 import chromadb
+import httpx
 from google import genai
 from google.genai import types
 from pypdf import PdfReader
@@ -13,7 +14,20 @@ from app.schemas import AskResponse, LLMAnswer
 
 client = genai.Client(api_key=settings.gemini_api_key)
 chroma_client = chromadb.PersistentClient(path=settings.chroma_dir)
-collection = chroma_client.get_or_create_collection(name="documents")
+collection = chroma_client.get_or_create_collection(
+    name="documents",
+    metadata={
+        "hnsw:space": "cosine",
+        "hnsw:search_ef": 100,
+        "hnsw:construction_ef": 200,
+        "hnsw:M": 32,
+    },
+)
+
+JSON_INSTRUCTIONS = (
+    '\n\nRespond with ONLY a JSON object of the form '
+    '{"answer": "<string>", "confidence": "high" | "medium" | "low"}. No markdown.'
+)
 
 
 def extract_text(file_bytes: bytes, filename: str) -> str:
@@ -89,11 +103,14 @@ def retrieve_context(question: str, top_k: int = 4) -> list[str]:
     if total == 0:
         return []
     query_embedding = get_embeddings([question], task_type="RETRIEVAL_QUERY")[0]
-    results = collection.query(
-        query_embeddings=[query_embedding],
-        n_results=min(top_k, total),
-    )
-    return results["documents"][0] if results["documents"] else []
+    n = min(top_k, total)
+    while n >= 1:
+        try:
+            results = collection.query(query_embeddings=[query_embedding], n_results=n)
+            return results["documents"][0] if results["documents"] else []
+        except RuntimeError:
+            n -= 1  # the index could not return n neighbours, try fewer
+    raise RuntimeError("Vector index is inconsistent. Delete chroma_db and re-upload your documents.")
 
 
 def build_prompt(question: str, chunks: list[str]) -> str:
@@ -106,6 +123,26 @@ def build_prompt(question: str, chunks: list[str]) -> str:
     )
 
 
+def _clean_json(text: str) -> str:
+    t = text.strip()
+    if t.startswith("```"):
+        t = t.strip("`").strip()
+        if t.lower().startswith("json"):
+            t = t[4:]
+    return t.strip()
+
+
+def _generate_via_gateway(prompt: str) -> LLMAnswer:
+    r = httpx.post(
+        f"{settings.gateway_url}/v1/chat",
+        headers={"X-API-Key": settings.gateway_api_key},
+        json={"prompt": prompt + JSON_INSTRUCTIONS, "json_mode": True, "temperature": 0.1},
+        timeout=90,
+    )
+    r.raise_for_status()
+    return LLMAnswer.model_validate_json(_clean_json(r.json()["text"]))
+
+
 def ask_structured(question: str, top_k: int = 4) -> AskResponse:
     chunks = retrieve_context(question, top_k)
     if not chunks:
@@ -115,21 +152,26 @@ def ask_structured(question: str, top_k: int = 4) -> AskResponse:
             source_chunks=[],
         )
 
-    response = client.models.generate_content(
-        model=settings.chat_model,
-        contents=build_prompt(question, chunks),
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=LLMAnswer,
-        ),
-    )
-    if not response.text:
-         raise ValueError("Gemini returned an empty response.")
-    llm = LLMAnswer.model_validate_json(response.text)
+    prompt = build_prompt(question, chunks)
+    if settings.gateway_url:
+        llm = _generate_via_gateway(prompt)
+    else:
+        response = client.models.generate_content(
+            model=settings.chat_model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=LLMAnswer,
+            ),
+        )
+        if not response.text:
+            raise ValueError("Gemini returned an empty response.")
+        llm = LLMAnswer.model_validate_json(response.text)
+
     return AskResponse(
         answer=llm.answer,
         confidence=llm.confidence,
-        source_chunks=chunks,  # real retrieved chunks
+        source_chunks=chunks,
     )
 
 
