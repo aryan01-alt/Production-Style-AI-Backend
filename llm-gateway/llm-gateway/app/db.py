@@ -1,11 +1,9 @@
-"""SQLite storage: hashed API keys and a usage log (one row per request)."""
 import hashlib
 import os
 import secrets
 import sqlite3
 import threading
 import time
-
 from app.config import settings
 
 os.makedirs(os.path.dirname(os.path.abspath(settings.db_path)), exist_ok=True)

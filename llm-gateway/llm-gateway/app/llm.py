@@ -1,6 +1,4 @@
-"""Fallback orchestration: try providers in order until one succeeds."""
 import asyncio
-
 from app import providers
 from app.config import settings
 

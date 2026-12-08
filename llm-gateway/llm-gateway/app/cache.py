@@ -1,11 +1,9 @@
-"""In-memory LRU cache with a TTL. (Swap for Redis to share it across instances.)"""
 import hashlib
 import json
 import time
 from collections import OrderedDict
 from threading import Lock
 from typing import Any
-
 
 class TTLCache:
     def __init__(self, ttl_s: int, max_items: int):

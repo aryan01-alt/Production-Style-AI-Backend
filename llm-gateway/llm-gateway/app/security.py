@@ -1,11 +1,8 @@
-"""API-key authentication and a per-key sliding-window rate limiter."""
 import secrets
 import time
 from collections import defaultdict, deque
 from threading import Lock
-
 from fastapi import Header, HTTPException
-
 from app import db
 from app.config import settings
 

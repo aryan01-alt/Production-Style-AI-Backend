@@ -1,6 +1,3 @@
-# USD per 1 million tokens: (input, output).
-# EXAMPLE VALUES. Check each provider's pricing page and update this table.
-# Free-tier usage still shows an "estimated" cost, which is what you'd pay on a paid plan.
 PRICING: dict[str, tuple[float, float]] = {
     "gemini-3.5-flash-lite": (0.10, 0.40),
     "gemini-3.8-flash": (0.30, 2.50),

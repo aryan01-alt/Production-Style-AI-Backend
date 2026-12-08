@@ -2,7 +2,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    # Providers
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
     groq_api_key: str = ""
@@ -11,7 +10,6 @@ class Settings(BaseSettings):
     provider_order: str = "gemini,groq"  # first = preferred, rest = fallbacks
     provider_timeout_s: float = 30.0
 
-    # Gateway
     rag_backend_url: str = "http://127.0.0.1:8000"
     admin_token: str = "change-me"
     db_path: str = "./data/gateway.db"
