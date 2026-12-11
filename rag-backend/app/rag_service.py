@@ -363,18 +363,48 @@ def ask_structured(question: str, top_k: int = 4, mode: Mode = "hybrid_rerank") 
     ]
     return AskResponse(answer=llm.answer, confidence=llm.confidence, citations=citations)
 
+def _stream_via_gateway(prompt: str) -> Generator[str, None, None]:
+    """Stream the answer through the gateway (Server-Sent Events), so it is cached,
+    cost-tracked and can fall back to another provider before the first token."""
+    try:
+        with httpx.stream(
+            "POST",
+            f"{settings.gateway_url}/v1/chat/stream",
+            headers={"X-API-Key": settings.gateway_api_key},
+            json={"prompt": prompt, "temperature": 0.2},
+            timeout=httpx.Timeout(90.0, connect=10.0),
+        ) as response:
+            if response.status_code >= 400:
+                response.read()
+                yield f"\n[LLM gateway error {response.status_code}: {response.text[:200]}]"
+                return
+            event = "message"
+            for line in response.iter_lines():
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                elif line.startswith("data:"):
+                    data = json.loads(line[5:].strip())
+                    if event == "token":
+                        yield data["text"]
+                    elif event == "error":
+                        yield f"\n[LLM error: {data.get('message', 'unknown')}]"
+                        return
+                elif not line:
+                    event = "message"
+    except httpx.HTTPError as exc:  # headers are already sent, so report the problem in the stream
+        yield f"\n[Gateway unreachable: {exc}]"
 
 def ask_stream(question: str, top_k: int = 4, mode: Mode = "hybrid_rerank") -> Generator[str, None, None]:
     hits = retrieve(question, top_k, mode)
     if not hits:
         yield "No documents have been uploaded yet."
         return
-
-    stream = client.models.generate_content_stream(
-        model=settings.chat_model,
-        contents=build_prompt(question, hits),
-    )
-    for part in stream:
-        if part.text:
-            yield part.text
+    prompt = build_prompt(question, hits)
+    if settings.gateway_url:
+        yield from _stream_via_gateway(prompt)
+    else:
+        stream = client.models.generate_content_stream(model=settings.chat_model, contents=prompt)
+        for part in stream:
+            if part.text:
+                yield part.text
     yield "\n\nSources:\n" + "\n".join(f"[{i}] {_label(h)}" for i, h in enumerate(hits, start=1))

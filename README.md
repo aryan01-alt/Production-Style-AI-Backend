@@ -173,6 +173,15 @@ Invoke-RestMethod -Method Post `
 | `POST` | `/rag/upload` | `X-API-Key` | Upload and index a PDF into ChromaDB with page metadata |
 | `GET` | `/rag/documents` | `X-API-Key` | List indexed documents and chunk counts |
 | `POST` | `/rag/ask` | `X-API-Key` | Hybrid RAG query (`vector`, `hybrid`, `hybrid_rerank`) with citations |
+| `GET` | `/health` | Public | Gateway liveness & readiness check |
+| `POST` | `/v1/chat` | `X-API-Key` | Cached, rate-limited chat completion with Gemini → Groq failover |
+| `POST` | `/v1/chat/stream` | `X-API-Key` | Server-Sent Events (SSE) streaming chat with TTFT & cost tracking |
+| `GET` | `/admin/usage` | `X-Admin-Token` | Aggregated requests, tokens, cache hit rate, latency, TTFT, and USD cost |
+| `GET` | `/rag/health` | `X-API-Key` | Proxied health check to `rag-backend:8000` |
+| `POST` | `/rag/upload` | `X-API-Key` | Upload and index a PDF into ChromaDB with page metadata |
+| `GET` | `/rag/documents` | `X-API-Key` | List indexed documents and chunk counts |
+| `POST` | `/rag/ask` | `X-API-Key` | Hybrid RAG query (`vector`, `hybrid`, `hybrid_rerank`) with citations |
+| `POST` | `/rag/ask/stream` | `X-API-Key` | Streaming hybrid RAG response routed through `/v1/chat/stream` |
 
 ---
 

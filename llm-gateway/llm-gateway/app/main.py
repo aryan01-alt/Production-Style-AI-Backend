@@ -1,3 +1,4 @@
+import json
 import time
 from contextlib import asynccontextmanager
 import httpx
@@ -8,20 +9,18 @@ from starlette.background import BackgroundTask
 from app import db
 from app.cache import TTLCache
 from app.config import settings
-from app.llm import AllProvidersFailed, generate
+from app.llm import AllProvidersFailed, StreamInterrupted, generate, stream_generate
 from app.pricing import estimate_cost
 from app.schemas import ChatRequest, ChatResponse
 from app.security import authenticate, require_admin
 
 cache = TTLCache(ttl_s=settings.cache_ttl_s, max_items=settings.cache_max_items)
 
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.http = httpx.AsyncClient(timeout=120)
     yield
     await app.state.http.aclose()
-
 
 app = FastAPI(
     title="LLM Gateway",
@@ -32,16 +31,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-
 @app.get("/docs", include_in_schema=False)
 def scalar_docs():
     return get_scalar_api_reference(openapi_url=app.openapi_url or "/openapi.json", title=app.title)
 
-
 @app.get("/health")
 def health():
     return {"status": "ok"}
-
 
 @app.post("/v1/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest, key: dict = Depends(authenticate)):
@@ -49,7 +45,6 @@ async def chat(req: ChatRequest, key: dict = Depends(authenticate)):
     cache_key = cache.make_key(
         prompt=req.prompt, system=req.system, json_mode=req.json_mode, temperature=req.temperature
     )
-
     if req.use_cache:
         hit = cache.get(cache_key)
         if hit is not None:
@@ -60,14 +55,12 @@ async def chat(req: ChatRequest, key: dict = Depends(authenticate)):
             )
             return ChatResponse(**{**hit, "cached": True, "cost_usd": 0.0,
                                    "latency_ms": round(latency, 1), "fallback_errors": []})
-
     try:
         result, errors = await generate(req.prompt, req.system, req.json_mode, req.temperature)
     except AllProvidersFailed as exc:
         latency = (time.perf_counter() - start) * 1000
         db.log_usage(key["name"], "/v1/chat", 502, latency_ms=latency)
         raise HTTPException(status_code=502, detail={"message": "All providers failed", "errors": exc.errors})
-
     latency = (time.perf_counter() - start) * 1000
     cost = estimate_cost(result.model, result.input_tokens, result.output_tokens)
     db.log_usage(
@@ -84,16 +77,104 @@ async def chat(req: ChatRequest, key: dict = Depends(authenticate)):
         cache.set(cache_key, payload)
     return ChatResponse(**payload, cached=False, latency_ms=round(latency, 1), fallback_errors=errors)
 
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+@app.post("/v1/chat/stream")
+async def chat_stream(req: ChatRequest, key: dict = Depends(authenticate)):
+    """Stream a completion as Server-Sent Events: one `meta` event, many `token` events,
+    then `done` (with tokens, cost and timings) or `error`. `json_mode` is ignored here."""
+    start = time.perf_counter()
+    cache_key = cache.make_key(
+        prompt=req.prompt, system=req.system, json_mode=False, temperature=req.temperature
+    )
+    hit = cache.get(cache_key) if req.use_cache else None
+
+    async def events():
+        usage = {"input_tokens": 0, "output_tokens": 0}
+        parts: list[str] = []
+        provider = model = None
+        ttft_ms = 0.0
+        status = 499  # stays 499 if the client disconnects before we finish
+        cached = hit is not None
+        saved = 0.0
+        def settle():
+            """Token counts and cost so far. Estimated (about 4 characters per token) if the provider sent none."""
+            if cached:
+                return 0, 0, 0.0, False
+            reported = bool(usage["input_tokens"] or usage["output_tokens"])
+            in_tok = usage["input_tokens"] or len(req.prompt + (req.system or "")) // 4
+            out_tok = usage["output_tokens"] or len("".join(parts)) // 4
+            cost = estimate_cost(model, in_tok, out_tok) if model else 0.0
+            return in_tok, out_tok, cost, not reported
+        try:
+            if hit is not None:
+                provider, model, saved = hit["provider"], hit["model"], hit["cost_usd"]
+                yield _sse("meta", {"provider": provider, "model": model, "cached": True, "fallback_errors": []})
+                ttft_ms = (time.perf_counter() - start) * 1000
+                for i in range(0, len(hit["text"]), 48):
+                    yield _sse("token", {"text": hit["text"][i : i + 48]})
+                parts.append(hit["text"])
+            else:
+                async for kind, payload in stream_generate(req.prompt, req.system, req.temperature, usage):
+                    if kind == "meta":
+                        provider, model = payload["provider"], payload["model"]
+                        yield _sse("meta", {**payload, "cached": False})
+                    else:
+                        if not parts:
+                            ttft_ms = (time.perf_counter() - start) * 1000
+                        parts.append(payload)
+                        yield _sse("token", {"text": payload})
+            status = 200
+            in_tok, out_tok, cost, estimated = settle()
+            latency = (time.perf_counter() - start) * 1000
+            full = "".join(parts)
+            if not cached and req.use_cache and full:
+                cache.set(cache_key, {
+                    "text": full, "provider": provider, "model": model,
+                    "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": cost,
+                })
+            yield _sse("done", {
+                "provider": provider, "model": model, "cached": cached,
+                "input_tokens": in_tok, "output_tokens": out_tok, "tokens_estimated": estimated,
+                "cost_usd": cost, "ttft_ms": round(ttft_ms, 1), "latency_ms": round(latency, 1),
+            })
+        except AllProvidersFailed as exc:
+            status = 502
+            yield _sse("error", {"message": "All providers failed", "errors": exc.errors})
+        except StreamInterrupted as exc:
+            status = 502
+            yield _sse("error", {"message": f"Stream interrupted: {exc}"})
+        finally:
+            in_tok, out_tok, cost, _ = settle()
+            db.log_usage(
+                key["name"], "/v1/chat/stream", status, provider, model, in_tok, out_tok, cost,
+                saved_usd=saved, latency_ms=(time.perf_counter() - start) * 1000,
+                ttft_ms=ttft_ms, cache_hit=cached,
+            )
+    gen = events()
+    first = await gen.__anext__()
+    if first.startswith("event: error"):
+        await gen.aclose()
+        raise HTTPException(status_code=502, detail=json.loads(first.split("data: ", 1)[1]))
+
+    async def replay():
+        yield first
+        async for event in gen:
+            yield event
+    return StreamingResponse(
+        replay(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 @app.get("/admin/usage", dependencies=[Depends(require_admin)])
 def admin_usage():
     """Totals, cache hit rate, money saved by the cache, per key and per provider/model."""
     return db.usage_summary()
 
-
 _SKIP_REQUEST_HEADERS = {"host", "content-length", "x-api-key", "connection", "accept-encoding"}
 _SKIP_RESPONSE_HEADERS = {"content-length", "transfer-encoding", "connection", "content-encoding"}
-
 
 @app.api_route("/rag/{path:path}", methods=["GET", "POST", "DELETE"], include_in_schema=False)
 async def rag_proxy(path: str, request: Request, key: dict = Depends(authenticate)):

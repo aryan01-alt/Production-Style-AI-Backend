@@ -40,10 +40,12 @@ _conn.executescript(
 )
 _conn.commit()
 
-
+if "ttft_ms" not in {row["name"] for row in _conn.execute("PRAGMA table_info(usage)")}:
+    _conn.execute("ALTER TABLE usage ADD COLUMN ttft_ms REAL NOT NULL DEFAULT 0")
+    _conn.commit()
+    
 def _hash(raw_key: str) -> str:
     return hashlib.sha256(raw_key.encode()).hexdigest()
-
 
 def create_key(name: str, rate_limit_per_min: int) -> str:
     """Create a key and return the RAW value. It is shown once and never stored."""
@@ -56,14 +58,12 @@ def create_key(name: str, rate_limit_per_min: int) -> str:
         _conn.commit()
     return raw
 
-
 def get_key(raw_key: str):
     with _lock:
         return _conn.execute(
             "SELECT name, rate_limit_per_min, active FROM api_keys WHERE key_hash = ?",
             (_hash(raw_key),),
         ).fetchone()
-
 
 def log_usage(
     key_name: str,
@@ -77,14 +77,15 @@ def log_usage(
     saved_usd: float = 0.0,
     latency_ms: float = 0.0,
     cache_hit: bool = False,
+    ttft_ms: float = 0.0,
 ) -> None:
     with _lock:
         _conn.execute(
             """INSERT INTO usage (ts, key_name, endpoint, provider, model, input_tokens,
-               output_tokens, cost_usd, saved_usd, latency_ms, cache_hit, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               output_tokens, cost_usd, saved_usd, latency_ms, ttft_ms, cache_hit, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (time.time(), key_name, endpoint, provider, model, input_tokens, output_tokens,
-             cost_usd, saved_usd, latency_ms, int(cache_hit), status),
+             cost_usd, saved_usd, latency_ms, ttft_ms, int(cache_hit), status),
         )
         _conn.commit()
 
@@ -96,8 +97,11 @@ _AGG = """
     ROUND(COALESCE(SUM(cost_usd), 0), 6) AS cost_usd,
     ROUND(COALESCE(SUM(saved_usd), 0), 6) AS saved_by_cache_usd,
     COALESCE(SUM(cache_hit), 0) AS cache_hits,
-    ROUND(COALESCE(AVG(latency_ms), 0), 1) AS avg_latency_ms
+    ROUND(COALESCE(AVG(latency_ms), 0), 1) AS avg_latency_ms,
+    ROUND(COALESCE(AVG(NULLIF(ttft_ms, 0)), 0), 1) AS avg_ttft_ms
 """
+
+_LLM_ENDPOINTS = "endpoint IN ('/v1/chat', '/v1/chat/stream')"
 
 
 def _with_hit_rate(row: sqlite3.Row) -> dict:
@@ -107,23 +111,27 @@ def _with_hit_rate(row: sqlite3.Row) -> dict:
 
 
 def usage_summary() -> dict:
-    """LLM usage (calls to /v1/chat) totals, per key and per provider/model."""
-    where = "WHERE endpoint = '/v1/chat'"
+    """LLM usage (/v1/chat and /v1/chat/stream): totals, per key, and per provider/model."""
+    where = f"WHERE {_LLM_ENDPOINTS}"
     with _lock:
         total = _conn.execute(f"SELECT {_AGG} FROM usage {where}").fetchone()
         by_key = _conn.execute(
             f"SELECT key_name, {_AGG} FROM usage {where} GROUP BY key_name ORDER BY cost_usd DESC"
         ).fetchall()
         by_model = _conn.execute(
-            f"SELECT provider, model, {_AGG} FROM usage {where} AND cache_hit = 0 "
+            f"SELECT provider, model, {_AGG} FROM usage {where} AND cache_hit = 0 AND status < 400 "
             "GROUP BY provider, model ORDER BY requests DESC"
         ).fetchall()
         failures = _conn.execute(
-            "SELECT COUNT(*) AS n FROM usage WHERE endpoint = '/v1/chat' AND status >= 400"
+            f"SELECT COUNT(*) AS n FROM usage WHERE {_LLM_ENDPOINTS} AND status >= 500"
+        ).fetchone()
+        cancelled = _conn.execute(
+            f"SELECT COUNT(*) AS n FROM usage WHERE {_LLM_ENDPOINTS} AND status = 499"
         ).fetchone()
     return {
         "total": _with_hit_rate(total),
         "failed_requests": failures["n"],
+        "client_cancelled_streams": cancelled["n"],
         "by_key": [_with_hit_rate(r) for r in by_key],
         "by_provider_model": [dict(r) for r in by_model],
     }
