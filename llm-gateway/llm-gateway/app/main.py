@@ -1,9 +1,11 @@
 import json
+import sqlite3
 import time
 from contextlib import asynccontextmanager
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from scalar_fastapi import get_scalar_api_reference
 from starlette.background import BackgroundTask
 from app import db
@@ -55,6 +57,7 @@ async def chat(req: ChatRequest, key: dict = Depends(authenticate)):
             )
             return ChatResponse(**{**hit, "cached": True, "cost_usd": 0.0,
                                    "latency_ms": round(latency, 1), "fallback_errors": []})
+
     try:
         result, errors = await generate(req.prompt, req.system, req.json_mode, req.temperature)
     except AllProvidersFailed as exc:
@@ -67,7 +70,6 @@ async def chat(req: ChatRequest, key: dict = Depends(authenticate)):
         key["name"], "/v1/chat", 200, result.provider, result.model,
         result.input_tokens, result.output_tokens, cost, latency_ms=latency,
     )
-
     payload = {
         "text": result.text, "provider": result.provider, "model": result.model,
         "input_tokens": result.input_tokens, "output_tokens": result.output_tokens,
@@ -77,9 +79,9 @@ async def chat(req: ChatRequest, key: dict = Depends(authenticate)):
         cache.set(cache_key, payload)
     return ChatResponse(**payload, cached=False, latency_ms=round(latency, 1), fallback_errors=errors)
 
+
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
-
 @app.post("/v1/chat/stream")
 async def chat_stream(req: ChatRequest, key: dict = Depends(authenticate)):
     """Stream a completion as Server-Sent Events: one `meta` event, many `token` events,
@@ -98,6 +100,7 @@ async def chat_stream(req: ChatRequest, key: dict = Depends(authenticate)):
         status = 499  # stays 499 if the client disconnects before we finish
         cached = hit is not None
         saved = 0.0
+
         def settle():
             """Token counts and cost so far. Estimated (about 4 characters per token) if the provider sent none."""
             if cached:
@@ -157,7 +160,6 @@ async def chat_stream(req: ChatRequest, key: dict = Depends(authenticate)):
     if first.startswith("event: error"):
         await gen.aclose()
         raise HTTPException(status_code=502, detail=json.loads(first.split("data: ", 1)[1]))
-
     async def replay():
         yield first
         async for event in gen:
@@ -167,6 +169,19 @@ async def chat_stream(req: ChatRequest, key: dict = Depends(authenticate)):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+class NewKey(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    rate_limit_per_min: int = Field(default=30, ge=1, le=100000)
+
+@app.post("/admin/keys", dependencies=[Depends(require_admin)])
+def admin_create_key(body: NewKey):
+    """Create an API key without shell access (useful on hosting platforms). The key is shown once."""
+    try:
+        raw = db.create_key(body.name, body.rate_limit_per_min)
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail="A key with that name already exists.")
+    return {"name": body.name, "rate_limit_per_min": body.rate_limit_per_min, "api_key": raw}
 
 @app.get("/admin/usage", dependencies=[Depends(require_admin)])
 def admin_usage():
@@ -194,7 +209,6 @@ async def rag_proxy(path: str, request: Request, key: dict = Depends(authenticat
     except httpx.HTTPError as exc:
         db.log_usage(key["name"], f"/rag/{path}", 502, latency_ms=(time.perf_counter() - start) * 1000)
         raise HTTPException(status_code=502, detail=f"RAG backend unreachable: {exc}")
-
     db.log_usage(
         key["name"], f"/rag/{path}", upstream.status_code,
         latency_ms=(time.perf_counter() - start) * 1000,
