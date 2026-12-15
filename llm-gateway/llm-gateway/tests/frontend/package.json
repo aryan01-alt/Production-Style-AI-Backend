@@ -1,0 +1,6 @@
+{
+  "name": "demo-page-tests",
+  "private": true,
+  "scripts": { "test": "node test_demo.js" },
+  "devDependencies": { "jsdom": "^24.0.0" }
+}

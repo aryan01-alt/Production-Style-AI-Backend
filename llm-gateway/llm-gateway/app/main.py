@@ -1,10 +1,12 @@
 import json
+import secrets
 import sqlite3
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from scalar_fastapi import get_scalar_api_reference
 from starlette.background import BackgroundTask
@@ -18,11 +20,16 @@ from app.security import authenticate, require_admin
 
 cache = TTLCache(ttl_s=settings.cache_ttl_s, max_items=settings.cache_max_items)
 
+_DEMO_FILE = Path(__file__).parent / "static" / "demo.html"
+DEMO_HTML = _DEMO_FILE.read_text(encoding="utf-8") if _DEMO_FILE.exists() else None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.http = httpx.AsyncClient(timeout=120)
     yield
     await app.state.http.aclose()
+
 
 app = FastAPI(
     title="LLM Gateway",
@@ -33,13 +40,39 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
 @app.get("/docs", include_in_schema=False)
 def scalar_docs():
     return get_scalar_api_reference(openapi_url=app.openapi_url or "/openapi.json", title=app.title)
 
+
+@app.get("/demo", include_in_schema=False)
+def demo_page():
+    """A single-page demo UI. It needs no key to load; every action in it sends the visitor's own key."""
+    if DEMO_HTML is None:
+        raise HTTPException(status_code=404, detail="Demo page is not installed.")
+    nonce = secrets.token_urlsafe(16)
+    policy = (
+        "default-src 'none'; "
+        f"script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+        "connect-src 'self'; img-src 'self' data:; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+    return HTMLResponse(
+        DEMO_HTML.replace("__NONCE__", nonce),
+        headers={
+            "Content-Security-Policy": policy,
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
 
 @app.post("/v1/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest, key: dict = Depends(authenticate)):
@@ -82,6 +115,8 @@ async def chat(req: ChatRequest, key: dict = Depends(authenticate)):
 
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
 @app.post("/v1/chat/stream")
 async def chat_stream(req: ChatRequest, key: dict = Depends(authenticate)):
     """Stream a completion as Server-Sent Events: one `meta` event, many `token` events,
@@ -110,6 +145,7 @@ async def chat_stream(req: ChatRequest, key: dict = Depends(authenticate)):
             out_tok = usage["output_tokens"] or len("".join(parts)) // 4
             cost = estimate_cost(model, in_tok, out_tok) if model else 0.0
             return in_tok, out_tok, cost, not reported
+
         try:
             if hit is not None:
                 provider, model, saved = hit["provider"], hit["model"], hit["cost_usd"]
@@ -155,24 +191,29 @@ async def chat_stream(req: ChatRequest, key: dict = Depends(authenticate)):
                 saved_usd=saved, latency_ms=(time.perf_counter() - start) * 1000,
                 ttft_ms=ttft_ms, cache_hit=cached,
             )
+
     gen = events()
     first = await gen.__anext__()
     if first.startswith("event: error"):
         await gen.aclose()
         raise HTTPException(status_code=502, detail=json.loads(first.split("data: ", 1)[1]))
+
     async def replay():
         yield first
         async for event in gen:
             yield event
+
     return StreamingResponse(
         replay(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
+
 class NewKey(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     rate_limit_per_min: int = Field(default=30, ge=1, le=100000)
+
 
 @app.post("/admin/keys", dependencies=[Depends(require_admin)])
 def admin_create_key(body: NewKey):
@@ -183,13 +224,16 @@ def admin_create_key(body: NewKey):
         raise HTTPException(status_code=409, detail="A key with that name already exists.")
     return {"name": body.name, "rate_limit_per_min": body.rate_limit_per_min, "api_key": raw}
 
+
 @app.get("/admin/usage", dependencies=[Depends(require_admin)])
 def admin_usage():
     """Totals, cache hit rate, money saved by the cache, per key and per provider/model."""
     return db.usage_summary()
 
+
 _SKIP_REQUEST_HEADERS = {"host", "content-length", "x-api-key", "connection", "accept-encoding"}
 _SKIP_RESPONSE_HEADERS = {"content-length", "transfer-encoding", "connection", "content-encoding"}
+
 
 @app.api_route("/rag/{path:path}", methods=["GET", "POST", "DELETE"], include_in_schema=False)
 async def rag_proxy(path: str, request: Request, key: dict = Depends(authenticate)):
@@ -219,3 +263,4 @@ async def rag_proxy(path: str, request: Request, key: dict = Depends(authenticat
         headers={k: v for k, v in upstream.headers.items() if k.lower() not in _SKIP_RESPONSE_HEADERS},
         background=BackgroundTask(upstream.aclose),
     )
+    
