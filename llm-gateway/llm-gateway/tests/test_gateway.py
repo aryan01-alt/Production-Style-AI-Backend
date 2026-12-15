@@ -1,68 +1,83 @@
-import os
-import tempfile
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+import uuid
 
-_tmp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-_tmp_db.close()
-os.environ["DB_PATH"] = _tmp_db.name
-os.environ["ADMIN_TOKEN"] = "test-admin-token"
-os.environ["GEMINI_API_KEY"] = "test-gemini-key"
-
-from fastapi.testclient import TestClient
-from app import db
-from app.main import app
-
-client = TestClient(app)
+from app import providers
+from app.llm import AllProvidersFailed
 
 
-def test_health_endpoint():
-    res = client.get("/health")
-    assert res.status_code == 200
-    assert res.json() == {"status": "ok"}
+def fake_generate(calls):
+    async def generate(prompt, system, json_mode, temperature):
+        calls.append(prompt)
+        result = providers.LLMResult("hello", "gemini", "gemini-3.5-flash-lite", 1000, 200)
+        return result, []
+
+    return generate
 
 
-def test_chat_rejects_missing_or_invalid_api_key():
-    res_missing = client.post("/v1/chat", json={"prompt": "hi"})
-    assert res_missing.status_code == 401
-
-    res_invalid = client.post(
-        "/v1/chat",
-        headers={"X-API-Key": "gw_invalid_key"},
-        json={"prompt": "hi"},
-    )
-    assert res_invalid.status_code == 401
+def test_health(client):
+    assert client.get("/health").json() == {"status": "ok"}
 
 
-@patch("app.main.generate", new_callable=AsyncMock)
-def test_chat_caching_rate_limit_and_admin_usage(mock_generate):
-    fake_result = SimpleNamespace(
-        text="Hello!",
-        provider="gemini",
-        model="gemini-3.5-flash-lite",
-        input_tokens=10,
-        output_tokens=5,
-    )
-    mock_generate.return_value = (fake_result, [])
+def test_chat_requires_a_valid_api_key(client):
+    assert client.post("/v1/chat", json={"prompt": "hi"}).status_code == 401
+    bad = client.post("/v1/chat", json={"prompt": "hi"}, headers={"X-API-Key": "gw_wrong"})
+    assert bad.status_code == 401
 
-    raw_key = db.create_key("pytest-client", rate_limit_per_min=2)
 
-    r1 = client.post("/v1/chat", headers={"X-API-Key": raw_key}, json={"prompt": "ping"})
-    assert r1.status_code == 200
-    assert r1.json()["cached"] is False
-    assert mock_generate.call_count == 1
+def test_second_identical_request_comes_from_the_cache(client, headers, monkeypatch):
+    calls = []
+    monkeypatch.setattr("app.main.generate", fake_generate(calls))
+    body = {"prompt": "cache-" + uuid.uuid4().hex}
 
-    r2 = client.post("/v1/chat", headers={"X-API-Key": raw_key}, json={"prompt": "ping"})
-    assert r2.status_code == 200
-    assert r2.json()["cached"] is True
-    assert r2.json()["cost_usd"] == 0.0
-    assert mock_generate.call_count == 1
+    first = client.post("/v1/chat", json=body, headers=headers).json()
+    second = client.post("/v1/chat", json=body, headers=headers).json()
 
-    r3 = client.post("/v1/chat", headers={"X-API-Key": raw_key}, json={"prompt": "ping"})
-    assert r3.status_code == 429
+    assert first["cached"] is False and first["cost_usd"] > 0
+    assert second["cached"] is True and second["cost_usd"] == 0
+    assert len(calls) == 1
 
-    usage = client.get("/admin/usage", headers={"X-Admin-Token": "test-admin-token"})
-    assert usage.status_code == 200
-    keys = {k["key_name"]: k for k in usage.json()["by_key"]}
-    assert "pytest-client" in keys
-    assert keys["pytest-client"]["cache_hits"] == 1
+
+def test_use_cache_false_always_calls_the_provider(client, headers, monkeypatch):
+    calls = []
+    monkeypatch.setattr("app.main.generate", fake_generate(calls))
+    body = {"prompt": "nocache-" + uuid.uuid4().hex, "use_cache": False}
+    client.post("/v1/chat", json=body, headers=headers)
+    client.post("/v1/chat", json=body, headers=headers)
+    assert len(calls) == 2
+
+
+def test_rate_limit_blocks_after_the_allowed_requests(client, make_key, monkeypatch):
+    monkeypatch.setattr("app.main.generate", fake_generate([]))
+    headers = {"X-API-Key": make_key(rpm=3)}
+    statuses = [
+        client.post("/v1/chat", json={"prompt": f"rl-{i}-{uuid.uuid4().hex}"}, headers=headers).status_code
+        for i in range(5)
+    ]
+    assert statuses == [200, 200, 200, 429, 429]
+    blocked = client.post("/v1/chat", json={"prompt": "rl-x"}, headers=headers)
+    assert int(blocked.headers["retry-after"]) >= 1
+
+
+def test_all_providers_failing_returns_502(client, headers, monkeypatch):
+    async def failing(*args, **kwargs):
+        raise AllProvidersFailed(["gemini: quota", "groq: down"])
+
+    monkeypatch.setattr("app.main.generate", failing)
+    r = client.post("/v1/chat", json={"prompt": "fail-" + uuid.uuid4().hex}, headers=headers)
+    assert r.status_code == 502
+
+
+def test_usage_report_needs_the_admin_token_and_counts_requests(client, headers, admin_headers, monkeypatch):
+    monkeypatch.setattr("app.main.generate", fake_generate([]))
+    client.post("/v1/chat", json={"prompt": "usage-" + uuid.uuid4().hex}, headers=headers)
+
+    assert client.get("/admin/usage").status_code == 401
+    assert client.get("/admin/usage", headers={"X-Admin-Token": "wrong"}).status_code == 401
+
+    report = client.get("/admin/usage", headers=admin_headers).json()
+    assert report["total"]["requests"] >= 1
+    assert "by_key" in report and "by_provider_model" in report
+
+
+def test_rag_proxy_returns_502_when_the_backend_is_down(client, headers):
+    # RAG_BACKEND_URL points at a closed port, and this also proves the app startup ran.
+    assert client.get("/rag/health", headers=headers).status_code == 502

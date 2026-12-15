@@ -9,7 +9,6 @@ services:
     environment:
       DB_PATH: /app/data/gateway.db
       RAG_BACKEND_URL: http://rag-backend:8000
-      RAG_URL: http://rag-backend:8000
     ports:
       - "9000:9000"
     volumes:

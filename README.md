@@ -1,5 +1,7 @@
 # Production-Style AI Backend
 
+![tests](https://github.com/aryan01-alt/Production-Style-AI-Backend-/actions/workflows/tests.yml/badge.svg)
+
 A two-service document question-answering (RAG) backend built with Python, FastAPI, ChromaDB, and Docker Compose. Upload PDF or TXT files, ask questions in plain English, and receive grounded answers with inline citations, exact source passages, and PDF page numbers.
 
 - **Public LLM Gateway (Port `9000`):** Authenticates clients via API keys, enforces per-key rate limits, caches responses, logs token usage and estimated costs, fails over automatically between Google Gemini and Groq, and proxies RAG routes internally.
@@ -109,7 +111,7 @@ flowchart TD
 
 ```text
 Production-Style-AI-Backend-/
-├── docker-compose.yml            # Starts gateway, rag-api, and optional cloudflared
+├── docker-compose.yml            # Starts gateway, rag-backend, and optional cloudflared
 ├── README.md
 ├── .env                          # Root Compose env (e.g., TUNNEL_TOKEN; never commit)
 ├── rag-backend/
@@ -174,14 +176,14 @@ Production-Style-AI-Backend-/
 4. **Create API keys** (printed once—copy them immediately):
 
    ```powershell
-   docker compose exec gateway python create_key.py rag-backend --rpm 1000
-   docker compose exec gateway python create_key.py demo --rpm 30
+   docker compose exec llm-gateway python create_key.py rag-backend --rpm 1000
+   docker compose exec llm-gateway python create_key.py demo --rpm 30
    ```
 
-   Add the `rag-backend` key to `rag-backend/.env` as `GATEWAY_API_KEY=...` and set `GATEWAY_URL=http://gateway:9000`. Then recreate the RAG service:
+   Add the `rag-backend` key to `rag-backend/.env` as `GATEWAY_API_KEY=...` and set `GATEWAY_URL=http://llm-gateway:9000`. Then recreate the RAG service:
 
    ```powershell
-   docker compose up -d --force-recreate rag-api
+   docker compose up -d --force-recreate rag-backend
    ```
 
 5. **Verify health:**
@@ -289,17 +291,19 @@ Measured on a 20-question evaluation set over an IEEE paper (13 exact-term quest
 
 - `hybrid_rerank` adds ~3.6 s at p50 for a ~1-question gain, so it is kept opt-in.
 
-### Running Tests & Evaluation
+## Running Tests
+
+Each service includes an isolated `pytest` suite (`conftest.py` uses temporary directories so local `chroma_db` and `gateway.db` files are untouched):
 
 ```powershell
-# RAG backend unit tests (uses mocked providers/embeddings)
+# RAG Backend tests
 cd rag-backend
-.\venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 
-# Gateway unit & streaming tests (run from inner folder)
+# LLM Gateway tests
 cd ..\llm-gateway\llm-gateway
-.\venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 
 # Retrieval evaluation (requires running RAG backend + uploaded ieee paper.pdf)
@@ -325,7 +329,7 @@ Each service reads its own `.env` file (`NAME=value`, no spaces around `=`, no q
 | `GROQ_BASE_URL` | No | `https://api.groq.com/openai/v1` | Any OpenAI-compatible endpoint. |
 | `PROVIDER_ORDER` | No | `gemini,groq` | Comma-separated failover priority. |
 | `PROVIDER_TIMEOUT_S` | No | `30` | Timeout (seconds) before failing over. |
-| `RAG_BACKEND_URL` | Yes | `http://127.0.0.1:8000` | Use `http://rag-api:8000` in Docker. |
+| `RAG_BACKEND_URL` | Yes | `http://127.0.0.1:8000` | Use `http://rag-backend:8000` in Docker. |
 | `ADMIN_TOKEN` | Yes | `change-me` | Secret for `/admin/*`. Generate with `secrets.token_urlsafe(32)`. |
 | `DB_PATH` | No | `./data/gateway.db` | In Docker: `/data/gateway.db` on mounted volume. |
 | `CACHE_TTL_S` | No | `3600` | Cache lifetime in seconds. |
@@ -340,7 +344,7 @@ Each service reads its own `.env` file (`NAME=value`, no spaces around `=`, no q
 | `EMBEDDING_MODEL` | No | `gemini-embedding-001` | Changing this requires deleting `chroma_db/` and re-uploading all docs. |
 | `CHROMA_DIR` | No | `./chroma_db` | Vector database directory. |
 | `EMBED_BATCH_SIZE` | No | `100` | Chunks per embedding API request. |
-| `GATEWAY_URL` | No | *(empty)* | Docker: `http://gateway:9000`. Local: `http://127.0.0.1:9000`. |
+| `GATEWAY_URL` | No | *(empty)* | Docker: `http://llm-gateway:9000`. Local: `http://127.0.0.1:9000`. |
 | `GATEWAY_API_KEY` | If URL set | *(none)* | API key created for `rag-backend`. |
 | `HYBRID_CANDIDATES` | No | `20` | Hits contributed by each retriever (vector & BM25) before RRF. |
 | `RERANK_POOL` | No | `12` | Merged candidates scored by LLM reranker. |
@@ -409,7 +413,7 @@ Expose the gateway securely with a permanent HTTPS URL without opening router po
 
 1. Add a domain to Cloudflare (`dash.cloudflare.com`) and wait until it shows **Active**.
 2. Go to **Networking → Tunnels → Create Tunnel**, name it `rag-stack`, choose **Docker**, and copy the token.
-3. Under **Routes → Add route → Published application**, set subdomain `rag`, Type `HTTP`, URL `gateway:9000`. **Never publish `rag-api`.**
+3. Under **Routes → Add route → Published application**, set subdomain `rag`, Type `HTTP`, URL `gateway:9000`. **Never publish `rag-backend`.**
 4. Add `TUNNEL_TOKEN=<your_token>` to the root `.env` file.
 5. Bind the gateway port to localhost only (`"127.0.0.1:9000:9000"`) and add `cloudflared` to `docker-compose.yml`:
 
@@ -434,14 +438,14 @@ Expose the gateway securely with a permanent HTTPS URL without opening router po
 <details>
 <summary><strong>Day-to-Day Operations, Backups & Key Management</strong></summary>
 
-### Everyday Docker Commands
+## Everyday Docker Commands
 
 - **Start / Rebuild:** `docker compose up -d` / `docker compose up -d --build`
 - **Apply `.env` change:** `docker compose up -d --force-recreate <service>`
-- **Logs:** `docker compose logs -f gateway` (or `rag-api`, `cloudflared`)
+- **Logs:** `docker compose logs -f llm-gateway` (or `rag-backend`, `cloudflared`)
 - **Stop (keeps data):** `docker compose down`
 
-### Managing API Keys (SQLite)
+## Managing API Keys (SQLite)
 
 powershell
 
@@ -474,7 +478,7 @@ docker compose up -d
 | `Activate.ps1` blocked in PowerShell | Execution policy. | Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. |
 | `python-dotenv could not parse statement` | Malformed `.env` line. | Ensure `NAME=value` with no quotes or stray text. |
 | `502` with `404 NOT_FOUND no longer available` | Google retired the model in `GEMINI_MODEL`. | List available models (see Cheat Sheet), update `.env`, recreate service. |
-| `/rag/ask` returns `502 Gateway error` | RAG backend cannot reach gateway or wrong key. | Verify `GATEWAY_URL=http://gateway:9000` (Docker) and `GATEWAY_API_KEY`. |
+| `/rag/ask` returns `502 Gateway error` | RAG backend cannot reach gateway or wrong key. | Verify `GATEWAY_URL=http://llm-gateway:9000` (Docker) and `GATEWAY_API_KEY`. |
 | `RuntimeError: Cannot return the results in a contiguous 2D array` | ChromaDB HNSW index inconsistency after heavy deletes. | `docker compose down`, delete `rag-backend/chroma_db`, restart, re-upload. |
 | `curl` in PowerShell fails on inline JSON | PowerShell mangles quotes. | Save JSON to `body.json` and pass `--data "@body.json"`. |
 | Streaming buffers until the end | Proxy buffering or Cloudflare quick tunnel. | Use `curl.exe -N` and a named Cloudflare Tunnel. |
@@ -508,7 +512,7 @@ docker compose up -d
 ### Security Checklist
 
 - Never commit `.env` files, API keys, `ADMIN_TOKEN`, or `TUNNEL_TOKEN` (if leaked in Git history, rotate immediately).
-- Never expose `rag-api` (port `8000`) publicly.
+- Never expose `rag-backend` (port `8000`) publicly.
 - Bind the gateway Docker port to `127.0.0.1:9000:9000` when using Cloudflare Tunnel.
 - Issue low-RPM keys (e.g., `--rpm 10`) to external users and set spending alerts on Gemini/Groq accounts.
 

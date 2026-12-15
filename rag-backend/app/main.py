@@ -3,7 +3,9 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from google.genai import errors as genai_errors
 from scalar_fastapi import get_scalar_api_reference
+
 from app.rag_service import (
+    LLMOutputError,
     ask_stream,
     ask_structured,
     compare_modes,
@@ -49,9 +51,15 @@ def gateway_error_handler(request, exc: httpx.HTTPError):
     return JSONResponse(status_code=502, content={"detail": f"Gateway error: {exc}"})
 
 
+@app.exception_handler(LLMOutputError)
+def llm_output_error_handler(request, exc: LLMOutputError):
+    return JSONResponse(status_code=502, content={"detail": f"{exc} Please try again."})
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
+
 
 @app.post("/upload", response_model=UploadResponse)
 def upload_file(file: UploadFile = File(...)):

@@ -8,12 +8,15 @@ import time
 from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any, Generator, cast
+
 import chromadb
 import httpx
 from google import genai
 from google.genai import types
+from pydantic import ValidationError
 from pypdf import PdfReader
 from rank_bm25 import BM25Okapi
+
 from app.config import settings
 from app.schemas import (
     AskResponse,
@@ -344,6 +347,10 @@ JSON_INSTRUCTIONS = (
 )
 
 
+class LLMOutputError(Exception):
+    """The model answered, but not in the JSON shape we asked for."""
+
+
 def ask_structured(question: str, top_k: int = 4, mode: Mode = "hybrid_rerank") -> AskResponse:
     hits = retrieve(question, top_k, mode)
     if not hits:
@@ -352,7 +359,11 @@ def ask_structured(question: str, top_k: int = 4, mode: Mode = "hybrid_rerank") 
         )
 
     raw = _llm_json(build_prompt(question, hits) + JSON_INSTRUCTIONS)
-    llm = LLMAnswer.model_validate_json(_clean_json(raw))
+    try:
+        llm = LLMAnswer.model_validate_json(_clean_json(raw))
+    except ValidationError as exc:
+        log.warning("model returned an unusable answer: %s", exc)
+        raise LLMOutputError("The language model returned an answer in an unexpected format.") from exc
 
     used = list(dict.fromkeys(i for i in llm.used_sources if 1 <= i <= len(hits)))
     if not used:
@@ -362,6 +373,7 @@ def ask_structured(question: str, top_k: int = 4, mode: Mode = "hybrid_rerank") 
         for i in used
     ]
     return AskResponse(answer=llm.answer, confidence=llm.confidence, citations=citations)
+
 
 def _stream_via_gateway(prompt: str) -> Generator[str, None, None]:
     """Stream the answer through the gateway (Server-Sent Events), so it is cached,
@@ -394,6 +406,7 @@ def _stream_via_gateway(prompt: str) -> Generator[str, None, None]:
     except httpx.HTTPError as exc:  # headers are already sent, so report the problem in the stream
         yield f"\n[Gateway unreachable: {exc}]"
 
+
 def ask_stream(question: str, top_k: int = 4, mode: Mode = "hybrid_rerank") -> Generator[str, None, None]:
     hits = retrieve(question, top_k, mode)
     if not hits:
@@ -408,3 +421,4 @@ def ask_stream(question: str, top_k: int = 4, mode: Mode = "hybrid_rerank") -> G
             if part.text:
                 yield part.text
     yield "\n\nSources:\n" + "\n".join(f"[{i}] {_label(h)}" for i, h in enumerate(hits, start=1))
+    
