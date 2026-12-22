@@ -1,6 +1,6 @@
 # Production-Style AI Backend
 
-![tests](https://github.com/aryan01-alt/Production-Style-AI-Backend-/actions/workflows/tests.yml/badge.svg)
+![tests](https://github.com/aryan01-alt/Production-Style-AI-Backend/actions/workflows/tests.yml/badge.svg)
 
 A two-service document question-answering (RAG) backend built with Python, FastAPI, ChromaDB, and Docker Compose. Upload PDF or TXT files, ask questions in plain English, and receive grounded answers with inline citations, exact source passages, and PDF page numbers.
 
@@ -117,15 +117,16 @@ flowchart TD
 - **Self-serve demo onboarding (`/demo`):** Added one-click `POST /demo/key` provisioning, `GET /me` quota/role inspection, remaining request/upload/expiry indicators, hidden delete controls for demo keys, and clearer error states for expired/exhausted keys.
 - **Read-only & shared-index protections:** Enforced `403` on destructive/admin routes for demo keys and added `document_exists` checks so demo users cannot replace showcase PDFs (such as `IEEE.pdf`) by re-uploading the same filename.
 - **Async upload jobs & progress UI:** Added `rag-backend/app/jobs.py` and `on_batch` / `on_progress` hooks in `rag_service.py` so `/demo` polls live ingestion stages and chunk counts without timing out.
-- **Configurable upload limits & schema migrations:** Added `max_upload_bytes` (default `50_000_000` in `rag-backend/app/config.py` for full/admin uploads, while keeping demo uploads capped at 2 MB) and non-destructive SQLite migrations (`role`, `expires_at`, `max_requests`, `requests_used`, `created_ip_hash`, `ttft_ms`).
-- **Expanded verification:** Added frontend browser-simulation tests (`tests/frontend/`, with `node_modules/` ignored in `.gitignore`), CI coverage for the demo page, and end-to-end checks covering quotas, citations, side-by-side search comparison, and the zeroed usage report after database reset.
+- **Configurable upload limits & schema migrations:** Added `max_upload_bytes` in `rag-backend/app/config.py` and non-destructive SQLite migrations (`role`, `expires_at`, `max_requests`, `requests_used`, `created_ip_hash`, `ttft_ms`).
+- **Expanded verification:** Added frontend browser-simulation tests (`tests/frontend/`, with `node_modules/` ignored in `.gitignore`), CI coverage for the demo page, and end-to-end checks covering quotas, citations, side-by-side search comparison, `Refresh` behavior, `401` upstream-key error handling, and `.env` config precedence.
+- **Security audits & dependency hardening:** Audited both services with Bandit (`-ll`, `0` issues across `1,718–1,720` app/eval lines; scoped inline `# nosec B608` on hardcoded-constant queries in `db.py`), upgraded `jsdom` to `29.1.1` in `tests/frontend` to resolve [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84) (`0` `npm audit` vulnerabilities, `38` passing fake-request tests), and verified secret/DB exclusions before commit.
 
 ---
 
 ## Repository Layout
 
 ```text
-Production-Style-AI-Backend-/
+Production-Style-AI-Backend/
 ├── docker-compose.yml            # Starts gateway, rag-backend, and optional cloudflared
 ├── README.md
 ├── .gitignore                    # Ignores .env, data/, chroma_db/, node_modules/
@@ -146,7 +147,7 @@ Production-Style-AI-Backend-/
         ├── app/
         │   ├── main.py, security.py, db.py, cache.py, demo.html
         │   ├── llm.py, providers.py, pricing.py, config.py, schemas.py
-        ├── tests/                # pytest gateway & stream suites
+        ├── tests/                # pytest gateway & stream suites + tests/frontend
         ├── create_key.py         # CLI tool to create API keys (--role, --expires-hours, --max-requests)
         ├── data/gateway.db       # SQLite database (created at runtime)
         └── Dockerfile, requirements.txt, .env.example, .env
@@ -170,8 +171,8 @@ Production-Style-AI-Backend-/
 1. **Clone the repository:**
 
    ```powershell
-   git clone https://github.com/aryan01-alt/Production-Style-AI-Backend-.git
-   cd Production-Style-AI-Backend-
+   git clone [https://github.com/aryan01-alt/Production-Style-AI-Backend.git](https://github.com/aryan01-alt/Production-Style-AI-Backend.git)
+   cd Production-Style-AI-Backend
    ```
 
 2. **Create `.env` files:**
@@ -204,18 +205,18 @@ Production-Style-AI-Backend-/
    ```
 
 5. **Open `/demo` or verify health via CLI:**
-   - Visit `[http://127.0.0.1:9000/demo](http://127.0.0.1:9000/demo)`, click **Get free demo key**, upload a small PDF/TXT to observe job progress, ask a question, and verify **Usage and cost** with `ADMIN_TOKEN`.
+   - Visit `http://127.0.0.1:9000/demo`, click **Get free demo key**, upload a small PDF/TXT to observe job progress, ask a question, and verify **Usage and cost** with `ADMIN_TOKEN`.
    - Or check health directly:
 
    ```powershell
-   Invoke-RestMethod http://127.0.0.1:9000/health
+   Invoke-RestMethod [http://127.0.0.1:9000/health](http://127.0.0.1:9000/health)
    # Expected: { "status": "ok" }
    ```
 
 6. **Upload a document (CLI):**
 
    ```powershell
-   curl.exe -X POST http://127.0.0.1:9000/rag/upload `
+   curl.exe -X POST [http://127.0.0.1:9000/rag/upload](http://127.0.0.1:9000/rag/upload) `
      -H "X-API-Key: YOUR_DEMO_KEY" `
      -F "file=@mydoc.pdf"
    ```
@@ -225,7 +226,7 @@ Production-Style-AI-Backend-/
    ```powershell
    $key = "YOUR_DEMO_KEY"
    $body = '{"question": "What is this document about?", "top_k": 4, "mode": "hybrid"}'
-   Invoke-RestMethod -Uri http://127.0.0.1:9000/rag/ask -Method Post `
+   Invoke-RestMethod -Uri [http://127.0.0.1:9000/rag/ask](http://127.0.0.1:9000/rag/ask) -Method Post `
      -Headers @{"X-API-Key"=$key} -ContentType "application/json" -Body $body | ConvertTo-Json -Depth 6
    ```
 
@@ -233,18 +234,18 @@ Production-Style-AI-Backend-/
 
    ```powershell
    Set-Content -Path body.json -Value '{"question": "Summarize the document.", "top_k": 4, "mode": "hybrid"}'
-   curl.exe -N -X POST http://127.0.0.1:9000/rag/ask/stream `
+   curl.exe -N -X POST [http://127.0.0.1:9000/rag/ask/stream](http://127.0.0.1:9000/rag/ask/stream) `
      -H "X-API-Key: YOUR_DEMO_KEY" `
      -H "Content-Type: application/json" `
      --data "@body.json"
    ```
 
 9. **Explore interactive docs & usage:**
-   - Scalar API Docs: `[http://127.0.0.1:9000/docs](http://127.0.0.1:9000/docs)`
+   - Scalar API Docs: `http://127.0.0.1:9000/docs`
    - Usage Report:
 
    ```powershell
-   Invoke-RestMethod -Uri http://127.0.0.1:9000/admin/usage `
+   Invoke-RestMethod -Uri [http://127.0.0.1:9000/admin/usage](http://127.0.0.1:9000/admin/usage) `
      -Headers @{"X-Admin-Token" = "YOUR_ADMIN_TOKEN"} | ConvertTo-Json -Depth 5
    ```
 
@@ -284,7 +285,7 @@ python create_key.py demo --rpm 10 --role demo --expires-hours 24 --max-requests
 uvicorn app.main:app --port 9000 --reload
 ```
 
-Set `GATEWAY_URL=[http://127.0.0.1:9000](http://127.0.0.1:9000)` and `GATEWAY_API_KEY=<rag-backend-key>` in `rag-backend/.env`, and keep `RAG_BACKEND_URL=[http://127.0.0.1:8000](http://127.0.0.1:8000)` in the gateway `.env`. Restart the RAG backend after editing.
+Set `GATEWAY_URL=http://127.0.0.1:9000` and `GATEWAY_API_KEY=<rag-backend-key>` in `rag-backend/.env`, and keep `RAG_BACKEND_URL=http://127.0.0.1:8000` in the gateway `.env`. Restart the RAG backend after editing.
 
 ---
 
@@ -319,7 +320,7 @@ Measured on a 20-question evaluation set over an IEEE paper (13 exact-term quest
 
 ---
 
-## Running Tests
+## Running Tests & Security Checks
 
 Each service includes an isolated `pytest` suite (`conftest.py` uses temporary directories so local `chroma_db` and `gateway.db` files are untouched):
 
@@ -334,13 +335,18 @@ cd ..\llm-gateway\llm-gateway
 python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 
-# Demo UI browser-simulation tests
+# Demo UI browser-simulation tests & dependency audit
 cd tests\frontend
 npm install
 npm test
+npm audit
+
+# Static security analysis with Bandit (run from repo root)
+bandit -r rag-backend/app rag-backend/eval llm-gateway/llm-gateway/app -ll
+bandit -r rag-backend/tests llm-gateway/llm-gateway/tests -ll --skip B101
 
 # Retrieval evaluation (requires running RAG backend + uploaded PDF)
-cd ..\..\..\rag-backend
+cd rag-backend
 python eval/run_eval.py                      # Retrieval only (~1–3 min)
 python eval/run_eval.py --answers --delay 2  # Includes end-to-end citation check
 ```
@@ -359,10 +365,10 @@ Each service reads its own `.env` file (`NAME=value`, no spaces around `=`, no q
 | `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Model ID without `models/` prefix. |
 | `GROQ_API_KEY` | Rec. | *(empty)* | Enables Groq fallback provider. |
 | `GROQ_MODEL` | No | `llama-3.3-70b-versatile` | Deployed project uses `openai/gpt-oss-20b`. |
-| `GROQ_BASE_URL` | No | `[https://api.groq.com/openai/v1](https://api.groq.com/openai/v1)` | Any OpenAI-compatible endpoint. |
+| `GROQ_BASE_URL` | No | `https://api.groq.com/openai/v1` | Any OpenAI-compatible endpoint. |
 | `PROVIDER_ORDER` | No | `gemini,groq` | Comma-separated failover priority (`gemini` if Groq unused). |
 | `PROVIDER_TIMEOUT_S` | No | `30` | Timeout (seconds) before failing over. |
-| `RAG_BACKEND_URL` | Yes | `[http://127.0.0.1:8000](http://127.0.0.1:8000)` | Use `http://rag-backend:8000` in Docker. |
+| `RAG_BACKEND_URL` | Yes | `http://127.0.0.1:8000` | Use `http://rag-backend:8000` in Docker. |
 | `ADMIN_TOKEN` | Yes | `change-me` | Secret for `/admin/*`. Generate with `secrets.token_urlsafe(32)`. |
 | `DB_PATH` | No | `./data/gateway.db` | In Docker: `/data/gateway.db` on mounted volume. |
 | `CACHE_TTL_S` | No | `3600` | Cache lifetime in seconds. |
@@ -380,7 +386,7 @@ Each service reads its own `.env` file (`NAME=value`, no spaces around `=`, no q
 | `CHROMA_DIR` | No | `./chroma_db` | Vector database directory. |
 | `EMBED_BATCH_SIZE` | No | `100` | Chunks per embedding API request. |
 | `MAX_UPLOAD_BYTES` | No | `2000000` | Backend upload ceiling (`max_upload_bytes` in `config.py`). |
-| `GATEWAY_URL` | No | *(empty)* | Docker: `http://llm-gateway:9000`. Local: `[http://127.0.0.1:9000](http://127.0.0.1:9000)`. |
+| `GATEWAY_URL` | No | *(empty)* | Docker: `http://llm-gateway:9000`. Local: `http://127.0.0.1:9000`. |
 | `GATEWAY_API_KEY` | If URL set | *(none)* | API key created for `rag-backend`. |
 | `HYBRID_CANDIDATES` | No | `20` | Hits contributed by each retriever (vector & BM25) before RRF. |
 | `RERANK_POOL` | No | `12` | Merged candidates scored by LLM reranker. |
@@ -560,7 +566,7 @@ docker compose up -d
 </details>
 
 <details>
-<summary><strong>Security Checklist & Handover Smoke Test</strong></summary>
+<summary><strong>Security Checklist, Audit Status & Handover Smoke Test</strong></summary>
 
 ### Security Checklist
 
@@ -568,6 +574,13 @@ docker compose up -d
 - Never expose `rag-backend` (port `8000`) publicly.
 - Bind the gateway Docker port to `127.0.0.1:9000:9000` when using Cloudflare Tunnel.
 - Issue low-RPM, expiring `demo` keys to external users and set spending alerts on Gemini/Groq accounts.
+
+### Security Audit & Dependency Hardening Status
+
+- **Bandit static analysis (`-ll`):** `0` Medium/High issues across `1,718–1,720` lines in `rag-backend/app`, `rag-backend/eval`, and `llm-gateway/llm-gateway/app`. Inline `# nosec B608` annotations are scoped specifically to hardcoded-constant SQL queries (`_AGG`, `where`, `_LLM_ENDPOINTS`) in `usage_summary()` within `llm-gateway/llm-gateway/app/db.py` rather than disabling `B608` globally.
+- **Test-suite Bandit scan:** `0` Medium/High issues across `rag-backend/tests` and `llm-gateway/llm-gateway/tests` with `--skip B101` (remaining `B105`/`B404`/`B603` findings verified as test-only fixtures).
+- **Frontend test dependencies:** Upgraded `jsdom` to `29.1.1` in `llm-gateway/llm-gateway/tests/frontend` to resolve the `parse5` advisory ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)); `npm audit` reports `0` vulnerabilities and `npm test` passes (`38` fake requests).
+- **Pre-commit & runtime verification:** Verified `/demo` end-to-end (one-click demo key issuance, shared-index retrieval across `IEEE.pdf` and `demon.txt`, `Refresh` behavior, `401` upstream-key error handling, and `config.py` vs. `.env` boolean overrides) and confirmed no `.env`, `gateway.db`, backup files, or secrets in the repository diff.
 
 ### Handover Smoke Test
 
@@ -580,7 +593,7 @@ docker compose up -d
 7. Test `/rag/ask/stream` (tokens stream gradually, ends with `Sources:`).
 8. Call `/v1/chat` twice with a `full` key and the same prompt; verify second call returns `cached: true` and `0` cost.
 9. Verify `/admin/usage` logs requests, `avg_ttft_ms`, and `rag-backend` under `by_key`.
-10. Both `pytest` suites and `tests/frontend` pass, and `python eval/run_eval.py` generates `report.md`.
+10. Both `pytest` suites, `tests/frontend`, Bandit (`-ll`), and `npm audit` pass, and `python eval/run_eval.py` generates `report.md`.
 
 </details>
 
