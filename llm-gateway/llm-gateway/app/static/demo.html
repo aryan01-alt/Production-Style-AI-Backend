@@ -7,7 +7,7 @@
 <style nonce="__NONCE__">
 :root {
   color-scheme: light dark;
-  --bg: #f7f5fb; --card: #ffffff; --ink: #1d1a26; --muted: #6a647a; --line: #ddd7ea;
+  --bg: #3f97d1; --card: #4f9e21; --ink: #1d1a26; --muted: #6a647a; --line: #ddd7ea;
   --accent: #6b5b95; --accent-ink: #ffffff; --soft: #f1ecf8; --code: #f4f2f8;
   --ok: #1e7a46; --warn: #8a5300; --bad: #b3261e;
 }
@@ -72,13 +72,14 @@ th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line
 footer { color: var(--muted); font-size: 12px; text-align: center; padding: 0 16px 28px; }
 a { color: var(--accent); }
 .hidden { display: none !important; }
+progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent); }
 .w110 { width: 110px; } label.inline { margin: 0; } .mt { margin-top: 14px; }
 </style>
 </head>
 <body>
 <header>
   <div>
-    <h1>Production-Style AI Backend: live demo</h1>
+    <h1>Production-Style AI Backend: live</h1>
     <p class="sub">Upload a document, ask a question, and see where each answer came from.</p>
   </div>
   <div><span id="health" class="pill warn" role="status">Checking server...</span></div>
@@ -89,13 +90,18 @@ a { color: var(--accent); }
 
   <section class="card" aria-labelledby="h-key">
     <h2 id="h-key">1. Connect</h2>
-    <label for="key">API key (ask the owner of this demo for one)</label>
+    <div class="row">
+      <button id="get-demo" type="button">Get free demo key</button>
+      <span id="demo-hint" class="hint">One click. The key lasts a day and can ask, search and upload small files, but cannot delete.</span>
+    </div>
+    <label for="key">Or paste your own API key</label>
     <div class="row">
       <input id="key" class="grow" type="password" autocomplete="off" spellcheck="false" placeholder="gw_...">
-      <button id="save-key">Save and connect</button>
+      <button id="save-key" class="secondary">Save and connect</button>
       <button id="clear-key" class="secondary">Forget key</button>
     </div>
     <div id="key-msg" class="msg info">The key stays in this browser tab only and is sent only to this server.</div>
+    <div id="key-info" class="hint"></div>
   </section>
 
   <div class="grid">
@@ -107,6 +113,7 @@ a { color: var(--accent); }
         <button id="upload">Upload</button>
       </div>
       <div id="upload-msg" class="msg info"></div>
+      <progress id="upload-progress" class="hidden" max="100" aria-label="Indexing progress"></progress>
       <div class="row"><strong>Indexed documents</strong><button id="refresh" class="secondary">Refresh</button></div>
       <ul id="docs" class="docs"></ul>
       <div id="docs-empty" class="hint">No documents yet.</div>
@@ -170,7 +177,7 @@ a { color: var(--accent); }
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { key: "", admin: "", ctrl: null };
+  const state = { key: "", admin: "", ctrl: null, me: null };
   try { state.key = sessionStorage.getItem("demoKey") || ""; state.admin = sessionStorage.getItem("demoAdmin") || ""; } catch (_) {}
 
   // Build DOM nodes only with textContent, so text from documents or the model can never run as HTML.
@@ -196,9 +203,17 @@ a { color: var(--accent); }
 
   // ---------- API helper
   function friendly(status, detail, retry) {
-    if (status === 401) return "The API key was rejected. Check it and save again.";
-    if (status === 429) return "Rate limit reached. Try again in " + (retry || "a few") + " seconds.";
-    if (status === 502) return "A backend service failed. " + (detail || "");
+    if (status === 401) {
+      return /expired/i.test(detail) ? 'This key has expired. Click "Get free demo key" for a new one.' : "The API key was rejected. Check it and save again.";
+    }
+    if (status === 403) return detail || "This key is not allowed to do that.";
+    if (status === 429) {
+      const r = Number(retry);
+      const wait = !r ? "" : r > 120 ? " Try again in about " + Math.ceil(r / 3600) + " hours." : " Try again in " + r + " seconds.";
+      return (detail || "Rate limit reached.") + wait;
+    }
+    if ([404, 409, 411, 413].includes(status)) return detail || "Request failed (" + status + ").";
+    if (status === 502 || status === 503) return "A backend service failed. " + (detail || "");
     if (status === 422) return "The request was not valid. " + detail;
     return "Request failed (" + status + "). " + detail;
   }
@@ -242,18 +257,73 @@ a { color: var(--accent); }
   }
 
   // ---------- key
+  const persistKey = () => { try { sessionStorage.setItem("demoKey", state.key); } catch (_) {} };
+
+  async function loadMe() {
+    try {
+      const res = await fetch("/me", { headers: { "X-API-Key": state.key } });
+      if (!res.ok) throw await toError(res);
+      state.me = await res.json();
+      describeKey();
+      return state.me;
+    } catch (e) {
+      state.me = null; describeKey();
+      setMsg("key-msg", e.message, "bad");
+      return null;
+    }
+  }
+  async function refreshMe() { // quietly update the "requests left" line
+    if (!state.key) return;
+    try {
+      const res = await fetch("/me", { headers: { "X-API-Key": state.key } });
+      if (res.ok) { state.me = await res.json(); describeKey(); }
+    } catch (_) {}
+  }
+  function describeKey() {
+    const me = state.me, info = $("key-info");
+    if (!me) { info.textContent = ""; return; }
+    if (me.role !== "demo") { info.textContent = "Full-access key."; return; }
+    const left = me.max_requests == null ? "unlimited" : Math.max(0, me.max_requests - me.requests_used) + " of " + me.max_requests;
+    const until = me.expires_at ? new Date(me.expires_at * 1000).toLocaleString() : "no expiry";
+    const up = me.upload && me.upload.allowed ? me.upload.remaining + " uploads left (max " + me.upload.max_bytes / 1e6 + " MB)" : "uploads off";
+    info.textContent = "Demo key (read-only): " + left + " requests left, valid until " + until + ", " + up + ". It can ask, stream, compare and list documents, but not delete.";
+  }
+  async function connect() {
+    if (!(await loadMe())) return false;
+    const ok = await refreshDocs();
+    if (ok) setMsg("key-msg", "Connected.", "ok");
+    return ok;
+  }
+  async function getDemoKey() {
+    busy(["get-demo"], true);
+    setMsg("key-msg", "Creating a demo key...", "info");
+    try {
+      const res = await fetch("/demo/key", { method: "POST" });
+      if (!res.ok) {
+        const err = await toError(res);
+        if (res.status === 404) { $("get-demo").classList.add("hidden"); $("demo-hint").textContent = "Demo keys are not available here. Ask the owner for a key."; }
+        throw err;
+      }
+      state.key = (await res.json()).api_key;
+      persistKey();
+      setMsg("key-msg", "Demo key ready. Connecting...", "info");
+      await connect();
+    } catch (e) { setMsg("key-msg", e.message, "bad"); }
+    busy(["get-demo"], false);
+  }
   function saveKey() {
     state.key = $("key").value.trim();
-    try { sessionStorage.setItem("demoKey", state.key); } catch (_) {}
+    persistKey();
     $("key").value = "";
     if (!state.key) { setMsg("key-msg", "No key entered.", "bad"); return; }
-    setMsg("key-msg", "Key saved for this tab. Loading documents...", "info");
-    refreshDocs().then((ok) => { if (ok) setMsg("key-msg", "Connected.", "ok"); });
+    setMsg("key-msg", "Key saved for this tab. Connecting...", "info");
+    connect();
   }
   function forgetKey() {
-    state.key = "";
+    state.key = ""; state.me = null;
     try { sessionStorage.removeItem("demoKey"); } catch (_) {}
     setMsg("key-msg", "Key removed from this tab.", "info");
+    describeKey();
     clear($("docs")); $("docs-empty").classList.remove("hidden");
   }
 
@@ -264,31 +334,58 @@ a { color: var(--accent); }
       const docs = await (await api("/rag/documents")).json();
       const list = $("docs"); clear(list);
       $("docs-empty").classList.toggle("hidden", docs.length > 0);
+      const canDelete = !(state.me && state.me.role === "demo");
       for (const d of docs) {
-        const del = el("button", { class: "danger", type: "button", text: "Delete" });
-        del.addEventListener("click", () => deleteDoc(d.filename));
-        list.append(el("li", {}, el("span", { class: "name", text: d.filename }),
-          el("span", { class: "meta", text: d.chunks + " chunks" }), del));
+        const kids = [el("span", { class: "name", text: d.filename }), el("span", { class: "meta", text: d.chunks + " chunks" })];
+        if (canDelete) {
+          const del = el("button", { class: "danger", type: "button", text: "Delete" });
+          del.addEventListener("click", () => deleteDoc(d.filename));
+          kids.push(del);
+        }
+        list.append(el("li", {}, ...kids));
       }
       return true;
     } catch (e) { setMsg("key-msg", e.message, "bad"); return false; }
+  }
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  async function trackJob(jobId) {
+    const bar = $("upload-progress"); const t0 = performance.now(); let delay = 800;
+    bar.classList.remove("hidden"); bar.removeAttribute("value");
+    try {
+      for (;;) {
+        if (performance.now() - t0 > 10 * 60 * 1000) throw new Error("Indexing is taking too long. Check the document list again in a few minutes.");
+        const j = await (await api("/rag/jobs/" + encodeURIComponent(jobId))).json();
+        if (j.status === "failed") throw new Error(j.error || "Indexing failed.");
+        if (j.status === "done") return j;
+        const counts = j.chunks_total ? " (" + j.chunks_done + " of " + j.chunks_total + " passages)" : "";
+        setMsg("upload-msg", (j.status === "queued" ? "Waiting to start" : j.stage.charAt(0).toUpperCase() + j.stage.slice(1)) + counts + "...", "info");
+        if (j.chunks_total) bar.value = Math.round((100 * j.chunks_done) / j.chunks_total); else bar.removeAttribute("value");
+        await sleep(delay); delay = Math.min(Math.round(delay * 1.25), 2500);
+      }
+    } finally { bar.classList.add("hidden"); }
   }
   async function upload() {
     if (needKey("upload-msg")) return;
     const f = $("file").files[0];
     if (!f) { setMsg("upload-msg", "Choose a PDF or TXT file first.", "bad"); return; }
     if (!/\.(pdf|txt)$/i.test(f.name)) { setMsg("upload-msg", "Only .pdf and .txt files are supported.", "bad"); return; }
-    if (f.size > 25 * 1024 * 1024) { setMsg("upload-msg", "That file is over 25 MB. Try a smaller one.", "bad"); return; }
+    const demo = state.me && state.me.role === "demo";
+    if (demo && !state.me.upload.allowed) { setMsg("upload-msg", "Uploads are turned off for demo keys on this server.", "bad"); return; }
+    if (demo && state.me.upload.remaining < 1) { setMsg("upload-msg", "This demo key has used all of its uploads. Get a new key to upload more.", "bad"); return; }
+    const limit = demo ? state.me.upload.max_bytes : 25 * 1024 * 1024;
+    if (f.size > limit) { setMsg("upload-msg", "That file is over " + Math.round(limit / 1e5) / 10 + " MB, the limit for this key.", "bad"); return; }
     busy(["upload"], true);
-    setMsg("upload-msg", "Uploading and indexing. Large PDFs can take a minute...", "info");
+    setMsg("upload-msg", "Uploading...", "info");
     try {
       const fd = new FormData(); fd.append("file", f);
       const out = await (await api("/rag/upload", { method: "POST", body: fd })).json();
-      setMsg("upload-msg", "Indexed " + out.chunks_indexed + " passages from " + out.filename + ".", "ok");
+      const done = out.job_id ? await trackJob(out.job_id) : out; // older servers answer directly
+      setMsg("upload-msg", "Indexed " + done.chunks_indexed + " passages from " + (done.filename || f.name) + ".", "ok");
       $("file").value = "";
       await refreshDocs();
     } catch (e) { setMsg("upload-msg", e.message, "bad"); }
     busy(["upload"], false);
+    refreshMe();
   }
   async function deleteDoc(name) {
     if (!window.confirm("Remove " + name + " from the shared index?")) return;
@@ -358,6 +455,7 @@ a { color: var(--accent); }
     }
     $("stop").classList.add("hidden");
     busy(["ask", "compare"], false);
+    refreshMe();
   }
   async function streamAnswer(body, t0) {
     state.ctrl = new AbortController();
@@ -441,6 +539,7 @@ a { color: var(--accent); }
   }
 
   // ---------- wire up
+  $("get-demo").addEventListener("click", getDemoKey);
   $("save-key").addEventListener("click", saveKey);
   $("clear-key").addEventListener("click", forgetKey);
   $("key").addEventListener("keydown", (e) => { if (e.key === "Enter") saveKey(); });
@@ -458,7 +557,7 @@ a { color: var(--accent); }
     $("samples").append(b);
   }
   checkHealth();
-  if (state.key) { setMsg("key-msg", "Key restored for this tab.", "info"); refreshDocs(); }
+  if (state.key) { setMsg("key-msg", "Key restored for this tab.", "info"); connect(); }
 })();
 </script>
 </body>

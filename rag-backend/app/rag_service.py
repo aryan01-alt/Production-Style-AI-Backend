@@ -8,7 +8,6 @@ import time
 from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any, Generator, cast
-
 import chromadb
 import httpx
 from google import genai
@@ -72,8 +71,8 @@ def chunk_text(text: str, chunk_size: int = 800, overlap: int = 150) -> list[str
     return chunks
 
 
-def get_embeddings(texts: list[str], task_type: str) -> list[list[float]]:
-    """Embed in batches to respect the API's per-request limit."""
+def get_embeddings(texts: list[str], task_type: str, on_batch=None) -> list[list[float]]:
+    """Embed in batches to respect the API's per-request limit. `on_batch(done)` reports progress."""
     all_embeddings: list[list[float]] = []
     size = settings.embed_batch_size
     for i in range(0, len(texts), size):
@@ -85,31 +84,51 @@ def get_embeddings(texts: list[str], task_type: str) -> list[list[float]]:
         )
         for emb in response.embeddings or []:
             all_embeddings.append(list(emb.values or []))
+        if on_batch:
+            on_batch(len(all_embeddings))
     return all_embeddings
 
+_ingest_lock = threading.Lock()  # one document is indexed at a time, which keeps API use and memory predictable
 
-def ingest_document(file_bytes: bytes, filename: str) -> int:
-    pieces: list[tuple[int, str]] = []
-    for page, text in extract_pages(file_bytes, filename):
-        for chunk in chunk_text(text):
-            pieces.append((page, chunk))
-    if not pieces:
-        return 0
 
-    texts = [chunk for _, chunk in pieces]
-    embeddings = get_embeddings(texts, task_type="RETRIEVAL_DOCUMENT")
+def ingest_document(file_bytes: bytes, filename: str, on_progress=None) -> int:
+    """Index a document and return how many passages were stored (0 = no text found).
+    `on_progress(**fields)` receives stage, pages, chunks_total and chunks_done as work proceeds."""
+    def report(**fields):
+        if on_progress:
+            on_progress(**fields)
 
-    collection.delete(where={"source": filename})
+    with _ingest_lock:
+        report(stage="extracting text")
+        pages = extract_pages(file_bytes, filename)
+        report(pages=len(pages), stage="splitting into passages")
+        pieces: list[tuple[int, str]] = []  # (page, chunk). Chunks never cross a page boundary.
+        for page, text in pages:
+            for chunk in chunk_text(text):
+                pieces.append((page, chunk))
+        if not pieces:
+            return 0
+        texts = [chunk for _, chunk in pieces]
+        report(chunks_total=len(texts), chunks_done=0, stage="embedding passages")
+        embeddings = get_embeddings(
+            texts, task_type="RETRIEVAL_DOCUMENT", on_batch=lambda done: report(chunks_done=done)
+        )
 
-    prefix = hashlib.sha1(filename.encode()).hexdigest()[:10]
-    collection.add(
-        ids=[f"{prefix}_{i}" for i in range(len(pieces))],
-        documents=texts,
-        embeddings=cast(Any, embeddings),
-        metadatas=[{"source": filename, "page": page} for page, _ in pieces],
-    )
-    rebuild_bm25()
-    return len(pieces)
+        report(stage="saving")
+        # Re-uploading the same filename replaces the old chunks
+        collection.delete(where={"source": filename})
+        prefix = hashlib.sha1(filename.encode()).hexdigest()[:10]
+        collection.add(
+            ids=[f"{prefix}_{i}" for i in range(len(pieces))],
+            documents=texts,
+            embeddings=cast(Any, embeddings),
+            metadatas=[{"source": filename, "page": page} for page, _ in pieces],
+        )
+        rebuild_bm25()
+        return len(pieces)
+
+def document_exists(filename: str) -> bool:
+    return bool(collection.get(where={"source": filename}, limit=1)["ids"])
 
 
 def list_documents() -> list[dict]:

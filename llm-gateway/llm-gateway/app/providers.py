@@ -5,10 +5,8 @@ import httpx
 from google import genai
 from google.genai import types
 from app.config import settings
-
 class ProviderError(Exception):
     pass
-
 @dataclass
 class LLMResult:
     text: str
@@ -16,9 +14,7 @@ class LLMResult:
     model: str
     input_tokens: int
     output_tokens: int
-
 _gemini_client: genai.Client | None = None
-
 async def call_gemini(prompt: str, system: str | None, json_mode: bool, temperature: float) -> LLMResult:
     global _gemini_client
     if not settings.gemini_api_key:
@@ -44,7 +40,6 @@ async def call_gemini(prompt: str, system: str | None, json_mode: bool, temperat
         input_tokens=(usage.prompt_token_count or 0) if usage else 0,
         output_tokens=(usage.candidates_token_count or 0) if usage else 0,
     )
-
 async def call_groq(prompt: str, system: str | None, json_mode: bool, temperature: float) -> LLMResult:
     """Groq uses the OpenAI-compatible API, so this also works for OpenAI/OpenRouter/etc.
     by changing GROQ_BASE_URL and the key."""

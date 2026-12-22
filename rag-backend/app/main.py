@@ -1,15 +1,18 @@
+from pathlib import PurePosixPath
 import httpx
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from google.genai import errors as genai_errors
 from scalar_fastapi import get_scalar_api_reference
-
+from app.config import settings
+from app.jobs import JobAccepted, JobStatus, run_ingest_job, store
 from app.rag_service import (
-    LLMOutputError,
     ask_stream,
     ask_structured,
     compare_modes,
+    document_exists,
     delete_document,
+    LLMOutputError,
     ingest_document,
     list_documents,
 )
@@ -61,20 +64,55 @@ def health_check():
     return {"status": "ok"}
 
 
-@app.post("/upload", response_model=UploadResponse)
-def upload_file(file: UploadFile = File(...)):
-    if not file.filename or not file.filename.lower().endswith((".pdf", ".txt")):
+# Plain `def` so FastAPI runs it in a threadpool (the work inside is blocking)
+@app.post(
+    "/upload",
+    status_code=202,
+    response_model=None,
+    responses={200: {"model": UploadResponse}, 202: {"model": JobAccepted}},
+)
+def upload_file(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    wait: bool = False,
+    x_key_role: str | None = Header(default=None),
+):
+    """Upload a .pdf or .txt file.
+
+    By default the file is indexed in the background: this returns 202 with a `job_id`, and you poll
+    `GET /jobs/{job_id}` until it says `done` or `failed`. Add `?wait=true` to index first and answer
+    afterwards (the original behaviour, handy for scripts and small files)."""
+    name = PurePosixPath((file.filename or "").replace("\\", "/")).name
+    if not name.lower().endswith((".pdf", ".txt")):
         raise HTTPException(status_code=400, detail="Only .pdf and .txt files are supported.")
+    data = file.file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="The file is empty.")
+    if len(data) > settings.max_upload_bytes:
+        raise HTTPException(status_code=413, detail=f"File is larger than {settings.max_upload_bytes // 1_000_000} MB.")
+    # The gateway sets this header for read-only demo keys, which must not replace an existing document.
+    if x_key_role == "demo" and document_exists(name):
+        raise HTTPException(status_code=409, detail="A document with this name already exists. Rename your file and try again.")
 
-    file_bytes = file.file.read()
-    chunks_indexed = ingest_document(file_bytes, file.filename)
+    if wait:
+        chunks_indexed = ingest_document(data, name)
+        if chunks_indexed == 0:
+            raise HTTPException(status_code=400, detail="Could not extract text from file (scanned PDFs need OCR).")
+        return JSONResponse(status_code=200, content=UploadResponse(filename=name, chunks_indexed=chunks_indexed).model_dump())
 
-    if chunks_indexed == 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Could not extract text from file (scanned PDFs need OCR).",
-        )
-    return UploadResponse(filename=file.filename, chunks_indexed=chunks_indexed)
+    job_id = store.create(name, len(data))
+    background_tasks.add_task(run_ingest_job, job_id, data, name)
+    accepted = JobAccepted(job_id=job_id, filename=name, status_url=f"/jobs/{job_id}")
+    return JSONResponse(status_code=202, content=accepted.model_dump())
+
+
+@app.get("/jobs/{job_id}", response_model=JobStatus)
+def get_job(job_id: str):
+    """Progress of a background upload: queued, running (with a stage and counts), done or failed."""
+    job = store.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found. It may have expired, or the server restarted while it was running.")
+    return job
 
 
 @app.get("/documents", response_model=list[DocumentInfo])

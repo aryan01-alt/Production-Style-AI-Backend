@@ -4,8 +4,8 @@
 
 A two-service document question-answering (RAG) backend built with Python, FastAPI, ChromaDB, and Docker Compose. Upload PDF or TXT files, ask questions in plain English, and receive grounded answers with inline citations, exact source passages, and PDF page numbers.
 
-- **Public LLM Gateway (Port `9000`):** Authenticates clients via API keys, enforces per-key rate limits, caches responses, logs token usage and estimated costs, fails over automatically between Google Gemini and Groq, and proxies RAG routes internally.
-- **Private Hybrid RAG Service (Port `8000`):** Ingests PDFs/TXTs into ChromaDB, retrieves passages using dense vector search fused with stopword-filtered BM25 via Reciprocal Rank Fusion (RRF), optionally reranks via the gateway, and returns cited answers (standard or streamed).
+- **Public LLM Gateway (Port `9000`):** Authenticates clients via API keys (including self-serve `demo` keys and `full` keys), enforces per-key rate limits and quotas, serves the `/demo` web UI, caches responses, logs token usage and estimated costs, fails over automatically between Google Gemini and Groq, and proxies RAG routes internally.
+- **Private Hybrid RAG Service (Port `8000`):** Ingests PDFs/TXTs asynchronously via background jobs into ChromaDB, retrieves passages using dense vector search fused with stopword-filtered BM25 via Reciprocal Rank Fusion (RRF), optionally reranks via the gateway, and returns cited answers (standard or streamed).
 
 ---
 
@@ -19,27 +19,29 @@ A two-service document question-answering (RAG) backend built with Python, FastA
 | **Embeddings** | Gemini `gemini-embedding-001`, called directly from the RAG backend. |
 | **Vector database** | ChromaDB, local and persistent (`chroma_db/`). |
 | **Keyword search** | BM25, held in memory and rebuilt from ChromaDB at startup and after each upload/delete. |
-| **Other storage** | SQLite (`gateway.db`): SHA-256 hashed API keys and request usage log. |
-| **Authentication** | Client header: `X-API-Key`. Admin header: `X-Admin-Token`. |
+| **Other storage** | SQLite (`gateway.db`): SHA-256 hashed API keys, key roles/quotas, IP-hash limits, and request usage log. |
+| **Authentication** | Client header: `X-API-Key`. Admin header: `X-Admin-Token` (or Bearer token in `/demo` usage panel). |
+| **Demo UI** | Interactive `/demo` page with one-click demo keys, quota display, progress polling, and side-by-side search comparison. |
 | **Stack** | Python 3.11+, FastAPI, Uvicorn, Pydantic, Docker Compose. |
 | **Interactive API docs** | Scalar UI at `/docs` on both services. |
 
 ### What It Can Do
 
-- Index `.pdf` and `.txt` files page by page, preserving exact PDF page numbers per passage.
+- Index `.pdf` and `.txt` files page by page via background jobs (`202 Accepted` + polling), preserving exact PDF page numbers per passage.
 - Answer questions with inline citations (`[1]`, `[2]`), returning filename, page number, and exact source text.
-- Support three retrieval modes (`vector`, `hybrid`, `hybrid_rerank`) to trade speed against accuracy.
+- Support three retrieval modes (`vector`, `hybrid`, `hybrid_rerank`) and compare them side by side in `/demo`.
 - Stream answers token-by-token using Server-Sent Events (SSE).
-- Issue API keys with per-key rate limits and track requests, tokens, estimated cost, cache hit rate, and TTFT.
+- Issue self-serve `demo` keys (`POST /demo/key`) with expiry, total request caps, and read-only enforcement (blocking `DELETE /rag/documents/...`, `/v1/chat`, and overwriting existing filenames).
+- Track requests, tokens, estimated cost, cache hit rate, TTFT, and per-provider/model breakdowns in the `/demo` Usage and Cost panel.
 - Fail over automatically from Gemini to Groq and cache repeated requests.
 - Measure retrieval quality (`Hit@k`, `MRR`, `PageRecall`, citation precision) via an evaluation suite.
 
 ### What It Is Not
 
-- **Not multi-user:** Every API key shares the same document index and can upload/delete documents.
-- **Not horizontally scalable:** SQLite, local ChromaDB, in-memory cache, and rate limiter assume a single instance of each service.
+- **Not multi-user isolated:** Visitors share one document index unless `DEMO_ALLOW_UPLOAD=false` or separate collections are added.
+- **Not horizontally scalable:** SQLite, local ChromaDB, in-memory job tracking, cache, and rate limiter assume a single instance of each service.
 - **No OCR:** Scanned/image-only PDFs yield no extractable text and return `400`.
-- **No frontend:** Use the Scalar UI at `/docs` or API clients.
+- **No CAPTCHA by default:** IP/subnet caps (`2` keys/IP/day, `200` keys/day, `30` demo uploads/day) bound abuse, but VPN/IP rotation is still possible without Turnstile.
 
 ---
 
@@ -47,14 +49,14 @@ A two-service document question-answering (RAG) backend built with Python, FastA
 
 ```mermaid
 flowchart TD
-    Client((Client App)) -->|requests via gateway| GW_API[Gateway API<br/>main.py]
+    Client((Client App / Browser)) -->|requests via gateway| GW_API[Gateway API & /demo<br/>main.py / demo.html]
 
     subgraph LLM_GATEWAY [LLM GATEWAY - Port 9000]
         GW_API -->|estimates cost via| Pricing[Cost Pricing<br/>pricing.py]
         GW_API -->|calls generate| Router[Provider Failover Router<br/>llm.py]
         GW_API -->|checks and sets| Cache[TTL Response Cache<br/>cache.py]
-        GW_API -->|delegates auth| Auth[Auth & Rate Limiter<br/>security.py]
-        GW_API -->|logs usage to| DB[(SQLite Key & Usage Store<br/>db.py)]
+        GW_API -->|delegates auth & roles| Auth[Auth, Roles & Rate Limiter<br/>security.py]
+        GW_API -->|logs usage & demo keys| DB[(SQLite Key & Usage Store<br/>db.py)]
         GW_API -->|reads settings| GW_Cfg[Gateway Config<br/>config.py]
         GW_API -->|validates| GW_Sch[Gateway Schemas<br/>schemas.py]
         Auth -->|verifies keys| DB
@@ -63,7 +65,9 @@ flowchart TD
     end
 
     subgraph HYBRID_RAG [HYBRID RAG SERVICE - Port 8000]
-        RAG_API[RAG API<br/>main.py] -->|delegates to| RAG_Svc[Hybrid RAG Service<br/>rag_service.py]
+        RAG_API[RAG API<br/>main.py] -->|queues jobs via| Jobs[Background Job Tracker<br/>jobs.py]
+        Jobs -->|delegates to| RAG_Svc[Hybrid RAG Service<br/>rag_service.py]
+        RAG_API -->|delegates to| RAG_Svc
         RAG_API -->|validates| RAG_Sch[RAG Schemas & Citations<br/>schemas.py]
         RAG_Svc -->|reads settings| RAG_Cfg[RAG Config<br/>config.py]
         RAG_Svc -->|indexes & searches| Chroma[(ChromaDB Vector Store)]
@@ -74,7 +78,7 @@ flowchart TD
         Groq[Groq Provider]
     end
 
-    GW_API -->|proxies /rag/*| RAG_API
+    GW_API -->|proxies /rag/* & /jobs/*| RAG_API
     RAG_Svc -.->|calls /v1/chat| GW_API
     RAG_Svc -->|embeds via Gemini| Gemini
     Providers -->|calls Gemini API| Gemini
@@ -85,9 +89,10 @@ flowchart TD
 
 ## How It Works
 
-1. **Document Upload (`POST /rag/upload`):** `pypdf` extracts text page by page (`.txt` is treated as a single page). Pages are chunked into 800-character segments with 150-character overlap (never crossing page boundaries), embedded in batches of 100 (`RETRIEVAL_DOCUMENT`), and stored in ChromaDB using cosine distance. Existing chunks for the same filename are replaced, and the in-memory BM25 index is rebuilt.
-2. **Question Answering (`POST /rag/ask`):** The gateway authenticates the key, enforces rate limits, logs usage, and proxies the request to the RAG backend. The RAG backend embeds the query with Gemini, runs vector search + stopword-filtered BM25, merges results with Reciprocal Rank Fusion (RRF), optionally reranks the top 12 candidates via an LLM call through the gateway, and sends the top `top_k` passages (default `4`) to the gateway's `/v1/chat` endpoint.
+1. **Document Upload & Background Jobs (`POST /rag/upload` → `GET /rag/jobs/{job_id}`):** Uploads return `202` with a `job_id` (or block if `?wait=true` is passed). A serialized ingestion worker (`_ingest_lock`) extracts pages with `pypdf`, chunks text into 800-character passages with 150-character overlap (never crossing page boundaries), embeds in batches of 100 (`RETRIEVAL_DOCUMENT`) with progress callbacks (`extracting text` → `splitting into passages` → `embedding passages` → `saving`), stores chunks in ChromaDB using cosine distance, and rebuilds the in-memory BM25 index. Job polling is exempt from demo key rate/request limits.
+2. **Question Answering (`POST /rag/ask`):** The gateway authenticates the key, checks role permissions and quotas, enforces rate limits, logs usage, and proxies the request to the RAG backend. The RAG backend embeds the query with Gemini, runs vector search + stopword-filtered BM25, merges results with Reciprocal Rank Fusion (RRF), optionally reranks the top 12 candidates via an LLM call through the gateway, and sends the top `top_k` passages (default `4`) to `/v1/chat`.
 3. **Streaming (`POST /rag/ask/stream`):** Runs the same retrieval pipeline, then streams tokens from `/v1/chat/stream` as plain text via SSE, ending with a `Sources:` list.
+4. **Self-Serve Demo Keys & Read-Only Guardrails:** `POST /demo/key` (when `DEMO_KEYS_ENABLED=true`) issues a temporary `demo` key (24-hour expiry, 10 RPM, 100 requests max, up to 3 uploads of 2 MB max) bounded by salted IP/subnet (`/64` for IPv6) daily limits. Demo keys cannot delete documents, call `/v1/chat`, or overwrite existing filenames in the shared index.
 
 ### Retrieval Modes
 
@@ -99,11 +104,21 @@ flowchart TD
 
 ### Gateway Rules
 
-- **Authentication:** Every client route requires `X-API-Key`. Keys are stored only as SHA-256 hashes (lost keys cannot be recovered, only replaced).
-- **Rate Limiting:** Per-key sliding 60-second window. Exceeding the limit returns `429` with a `Retry-After` header (rejected requests are not logged).
+- **Authentication & Roles:** Client routes require `X-API-Key`. Existing keys migrate to `role=full` with no expiry; auto-provisioned keys use `role=demo`. Keys are stored only as SHA-256 hashes (lost keys cannot be recovered, only replaced).
+- **Rate Limiting & Quotas:** Per-key sliding 60-second window (`429` with `Retry-After`; rejected requests are not logged), plus optional `expires_at` and `max_requests` caps on demo keys.
 - **Caching:** In-memory LRU cache with TTL (`CACHE_TTL_S=3600`, `CACHE_MAX_ITEMS=1000`), keyed by hash of prompt, system text, JSON mode, and temperature. Cleared on restart.
 - **Failover:** Providers are tried in `PROVIDER_ORDER`. Errors or timeouts (`PROVIDER_TIMEOUT_S=30`) skip to the next provider. For streaming, failover only occurs **before the first token**; mid-stream failures emit an `error` event.
 - **Disconnects:** Client disconnects during streaming log partial usage with status `499`.
+
+---
+
+## What We Implemented & Achieved
+
+- **Self-serve demo onboarding (`/demo`):** Added one-click `POST /demo/key` provisioning, `GET /me` quota/role inspection, remaining request/upload/expiry indicators, hidden delete controls for demo keys, and clearer error states for expired/exhausted keys.
+- **Read-only & shared-index protections:** Enforced `403` on destructive/admin routes for demo keys and added `document_exists` checks so demo users cannot replace showcase PDFs (such as `IEEE.pdf`) by re-uploading the same filename.
+- **Async upload jobs & progress UI:** Added `rag-backend/app/jobs.py` and `on_batch` / `on_progress` hooks in `rag_service.py` so `/demo` polls live ingestion stages and chunk counts without timing out.
+- **Configurable upload limits & schema migrations:** Added `max_upload_bytes` (default `50_000_000` in `rag-backend/app/config.py` for full/admin uploads, while keeping demo uploads capped at 2 MB) and non-destructive SQLite migrations (`role`, `expires_at`, `max_requests`, `requests_used`, `created_ip_hash`, `ttft_ms`).
+- **Expanded verification:** Added frontend browser-simulation tests (`tests/frontend/`, with `node_modules/` ignored in `.gitignore`), CI coverage for the demo page, and end-to-end checks covering quotas, citations, side-by-side search comparison, and the zeroed usage report after database reset.
 
 ---
 
@@ -113,24 +128,26 @@ flowchart TD
 Production-Style-AI-Backend-/
 ├── docker-compose.yml            # Starts gateway, rag-backend, and optional cloudflared
 ├── README.md
+├── .gitignore                    # Ignores .env, data/, chroma_db/, node_modules/
 ├── .env                          # Root Compose env (e.g., TUNNEL_TOKEN; never commit)
 ├── rag-backend/
 │   ├── app/
-│   │   ├── main.py               # FastAPI routes
+│   │   ├── main.py               # FastAPI routes & upload job endpoints
+│   │   ├── jobs.py               # Background upload job tracker
 │   │   ├── rag_service.py        # Ingestion, hybrid search, rerank, answering, streaming
 │   │   ├── schemas.py            # Request/response & citation models
-│   │   └── config.py             # Settings read from .env
+│   │   └── config.py             # Settings read from .env (incl. max_upload_bytes)
 │   ├── eval/                     # run_eval.py, questions.json, saved results
-│   ├── tests/test_rag.py         # pytest suite
+│   ├── tests/                    # pytest suite
 │   ├── chroma_db/                # Persistent vector store (created at runtime)
 │   └── Dockerfile, requirements.txt, .env.example, .env
 └── llm-gateway/
     └── llm-gateway/              # NOTE: Nested folder with the same name
         ├── app/
-        │   ├── main.py, security.py, db.py, cache.py
+        │   ├── main.py, security.py, db.py, cache.py, demo.html
         │   ├── llm.py, providers.py, pricing.py, config.py, schemas.py
-        ├── tests/                # test_gateway.py, test_stream.py
-        ├── create_key.py         # CLI tool to create API keys
+        ├── tests/                # pytest gateway & stream suites
+        ├── create_key.py         # CLI tool to create API keys (--role, --expires-hours, --max-requests)
         ├── data/gateway.db       # SQLite database (created at runtime)
         └── Dockerfile, requirements.txt, .env.example, .env
 ```
@@ -141,10 +158,10 @@ Production-Style-AI-Backend-/
 
 ## Prerequisites
 
-- **Git**, **Python 3.11 or 3.12** (avoid pre-release builds like 3.16 alpha), **Docker Desktop** (with WSL 2 and CPU virtualization enabled on Windows), **PowerShell 5.1+** (commands below use Windows PowerShell; macOS/Linux differences are noted).
+- **Git**, **Python 3.11 or 3.12** (avoid pre-release builds like 3.16 alpha), **Node.js / npm** (for `tests/frontend` browser-simulation tests), **Docker Desktop** (with WSL 2 and CPU virtualization enabled on Windows), **PowerShell 5.1+** (commands below use Windows PowerShell; macOS/Linux differences are noted).
 - **Gemini API Key** (required — [Google AI Studio](https://aistudio.google.com)).
-- **Groq API Key** (recommended fallback — [Groq Console](https://console.groq.com)).
-- **Cloudflare account + domain** (optional, for a permanent public URL).
+- **Groq API Key** (optional fallback — [Groq Console](https://console.groq.com); omit `groq` from `PROVIDER_ORDER` if unused).
+- **Cloudflare account + domain** (optional, for a permanent public URL with SSE streaming).
 
 ---
 
@@ -153,7 +170,7 @@ Production-Style-AI-Backend-/
 1. **Clone the repository:**
 
    ```powershell
-   git clone <https://github.com/aryan01-alt/Production-Style-AI-Backend-.git>
+   git clone https://github.com/aryan01-alt/Production-Style-AI-Backend-.git
    cd Production-Style-AI-Backend-
    ```
 
@@ -164,7 +181,7 @@ Production-Style-AI-Backend-/
    Copy-Item llm-gateway\llm-gateway\.env.example llm-gateway\llm-gateway\.env
    ```
 
-   Fill in `GEMINI_API_KEY` in both files, plus `GROQ_API_KEY` and a strong random `ADMIN_TOKEN` in the gateway `.env`. (Leave `GATEWAY_API_KEY` blank for step 4.)
+   Fill in `GEMINI_API_KEY` in both files, set `PROVIDER_ORDER=gemini` (or `gemini,groq` if using Groq), enable `DEMO_KEYS_ENABLED=true` and `TRUST_CLOUDFLARE_HEADERS=true` (when behind Cloudflare Tunnel on `127.0.0.1`), and set a strong random `ADMIN_TOKEN`. (Leave `GATEWAY_API_KEY` blank for step 4.)
 
 3. **Build and start the stack** (ensure Docker Desktop is running):
 
@@ -176,8 +193,8 @@ Production-Style-AI-Backend-/
 4. **Create API keys** (printed once—copy them immediately):
 
    ```powershell
-   docker compose exec llm-gateway python create_key.py rag-backend --rpm 1000
-   docker compose exec llm-gateway python create_key.py demo --rpm 30
+   docker compose exec llm-gateway python create_key.py rag-backend --rpm 1000 --role full
+   docker compose exec llm-gateway python create_key.py demo --rpm 10 --role demo --expires-hours 24 --max-requests 100
    ```
 
    Add the `rag-backend` key to `rag-backend/.env` as `GATEWAY_API_KEY=...` and set `GATEWAY_URL=http://llm-gateway:9000`. Then recreate the RAG service:
@@ -186,14 +203,16 @@ Production-Style-AI-Backend-/
    docker compose up -d --force-recreate rag-backend
    ```
 
-5. **Verify health:**
+5. **Open `/demo` or verify health via CLI:**
+   - Visit `[http://127.0.0.1:9000/demo](http://127.0.0.1:9000/demo)`, click **Get free demo key**, upload a small PDF/TXT to observe job progress, ask a question, and verify **Usage and cost** with `ADMIN_TOKEN`.
+   - Or check health directly:
 
    ```powershell
    Invoke-RestMethod http://127.0.0.1:9000/health
    # Expected: { "status": "ok" }
    ```
 
-6. **Upload a document:**
+6. **Upload a document (CLI):**
 
    ```powershell
    curl.exe -X POST http://127.0.0.1:9000/rag/upload `
@@ -201,27 +220,33 @@ Production-Style-AI-Backend-/
      -F "file=@mydoc.pdf"
    ```
 
-7. **Ask a question:**
-   powershell
+7. **Ask a question (CLI):**
+
+   ```powershell
    $key = "YOUR_DEMO_KEY"
    $body = '{"question": "What is this document about?", "top_k": 4, "mode": "hybrid"}'
-   Invoke-RestMethod -Uri <http://127.0.0.1:9000/rag/ask> -Method Post `
+   Invoke-RestMethod -Uri http://127.0.0.1:9000/rag/ask -Method Post `
      -Headers @{"X-API-Key"=$key} -ContentType "application/json" -Body $body | ConvertTo-Json -Depth 6
+   ```
 
-8. **Stream an answer** (save JSON to a file in PowerShell to avoid quoting issues):
-   powershell
+8. **Stream an answer (CLI)** (save JSON to a file in PowerShell to avoid quoting issues):
+
+   ```powershell
    Set-Content -Path body.json -Value '{"question": "Summarize the document.", "top_k": 4, "mode": "hybrid"}'
-   curl.exe -N -X POST <http://127.0.0.1:9000/rag/ask/stream> `
-   -H "X-API-Key: YOUR_DEMO_KEY" `
+   curl.exe -N -X POST http://127.0.0.1:9000/rag/ask/stream `
+     -H "X-API-Key: YOUR_DEMO_KEY" `
      -H "Content-Type: application/json" `
      --data "@body.json"
+   ```
 
 9. **Explore interactive docs & usage:**
-   - Scalar API Docs: `http://127.0.0.1:9000/docs`
+   - Scalar API Docs: `[http://127.0.0.1:9000/docs](http://127.0.0.1:9000/docs)`
    - Usage Report:
-     powershell
-     Invoke-RestMethod -Uri <http://127.0.0.1:9000/admin/usage> `
-       -Headers @{"X-Admin-Token" = "YOUR_ADMIN_TOKEN"} | ConvertTo-Json -Depth 5
+
+   ```powershell
+   Invoke-RestMethod -Uri http://127.0.0.1:9000/admin/usage `
+     -Headers @{"X-Admin-Token" = "YOUR_ADMIN_TOKEN"} | ConvertTo-Json -Depth 5
+   ```
 
 10. **Stop the stack** (data persists on disk):
 
@@ -247,17 +272,19 @@ uvicorn app.main:app --port 8000 --reload
 ```
 
 **Terminal 2: LLM Gateway (Port `9000`)**
-powershell
+
+```powershell
 cd llm-gateway\llm-gateway
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 Copy-Item .env.example .env
-python create_key.py rag-backend --rpm 1000
-python create_key.py demo --rpm 30
+python create_key.py rag-backend --rpm 1000 --role full
+python create_key.py demo --rpm 10 --role demo --expires-hours 24 --max-requests 100
 uvicorn app.main:app --port 9000 --reload
+```
 
-Set `GATEWAY_URL=http://127.0.0.1:9000` and `GATEWAY_API_KEY=<rag-backend-key>` in `rag-backend/.env`, and keep `RAG_BACKEND_URL=http://127.0.0.1:8000` in the gateway `.env`. Restart the RAG backend after editing.
+Set `GATEWAY_URL=[http://127.0.0.1:9000](http://127.0.0.1:9000)` and `GATEWAY_API_KEY=<rag-backend-key>` in `rag-backend/.env`, and keep `RAG_BACKEND_URL=[http://127.0.0.1:8000](http://127.0.0.1:8000)` in the gateway `.env`. Restart the RAG backend after editing.
 
 ---
 
@@ -288,8 +315,9 @@ Measured on a 20-question evaluation set over an IEEE paper (13 exact-term quest
 **Key Takeaways:**
 
 - `hybrid` is the clear default: it jumps exact-term Hit@1 from `61.5%` to `100%` and citation precision from `81.5%` to `90.2%` for ~1 ms of overhead.
-
 - `hybrid_rerank` adds ~3.6 s at p50 for a ~1-question gain, so it is kept opt-in.
+
+---
 
 ## Running Tests
 
@@ -306,8 +334,13 @@ cd ..\llm-gateway\llm-gateway
 python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 
-# Retrieval evaluation (requires running RAG backend + uploaded ieee paper.pdf)
-cd ..\..\rag-backend
+# Demo UI browser-simulation tests
+cd tests\frontend
+npm install
+npm test
+
+# Retrieval evaluation (requires running RAG backend + uploaded PDF)
+cd ..\..\..\rag-backend
 python eval/run_eval.py                      # Retrieval only (~1–3 min)
 python eval/run_eval.py --answers --delay 2  # Includes end-to-end citation check
 ```
@@ -326,14 +359,16 @@ Each service reads its own `.env` file (`NAME=value`, no spaces around `=`, no q
 | `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Model ID without `models/` prefix. |
 | `GROQ_API_KEY` | Rec. | *(empty)* | Enables Groq fallback provider. |
 | `GROQ_MODEL` | No | `llama-3.3-70b-versatile` | Deployed project uses `openai/gpt-oss-20b`. |
-| `GROQ_BASE_URL` | No | `https://api.groq.com/openai/v1` | Any OpenAI-compatible endpoint. |
-| `PROVIDER_ORDER` | No | `gemini,groq` | Comma-separated failover priority. |
+| `GROQ_BASE_URL` | No | `[https://api.groq.com/openai/v1](https://api.groq.com/openai/v1)` | Any OpenAI-compatible endpoint. |
+| `PROVIDER_ORDER` | No | `gemini,groq` | Comma-separated failover priority (`gemini` if Groq unused). |
 | `PROVIDER_TIMEOUT_S` | No | `30` | Timeout (seconds) before failing over. |
-| `RAG_BACKEND_URL` | Yes | `http://127.0.0.1:8000` | Use `http://rag-backend:8000` in Docker. |
+| `RAG_BACKEND_URL` | Yes | `[http://127.0.0.1:8000](http://127.0.0.1:8000)` | Use `http://rag-backend:8000` in Docker. |
 | `ADMIN_TOKEN` | Yes | `change-me` | Secret for `/admin/*`. Generate with `secrets.token_urlsafe(32)`. |
 | `DB_PATH` | No | `./data/gateway.db` | In Docker: `/data/gateway.db` on mounted volume. |
 | `CACHE_TTL_S` | No | `3600` | Cache lifetime in seconds. |
 | `CACHE_MAX_ITEMS` | No | `1000` | Max cached responses. |
+| `DEMO_KEYS_ENABLED` | No | `false` | Set `true` to enable `POST /demo/key`. |
+| `TRUST_CLOUDFLARE_HEADERS` | No | `false` | Set `true` only behind Cloudflare Tunnel on `127.0.0.1`. |
 
 ### RAG Backend (`rag-backend/.env`)
 
@@ -344,7 +379,8 @@ Each service reads its own `.env` file (`NAME=value`, no spaces around `=`, no q
 | `EMBEDDING_MODEL` | No | `gemini-embedding-001` | Changing this requires deleting `chroma_db/` and re-uploading all docs. |
 | `CHROMA_DIR` | No | `./chroma_db` | Vector database directory. |
 | `EMBED_BATCH_SIZE` | No | `100` | Chunks per embedding API request. |
-| `GATEWAY_URL` | No | *(empty)* | Docker: `http://llm-gateway:9000`. Local: `http://127.0.0.1:9000`. |
+| `MAX_UPLOAD_BYTES` | No | `50000000` | Backend upload ceiling (`max_upload_bytes` in `config.py`). |
+| `GATEWAY_URL` | No | *(empty)* | Docker: `http://llm-gateway:9000`. Local: `[http://127.0.0.1:9000](http://127.0.0.1:9000)`. |
 | `GATEWAY_API_KEY` | If URL set | *(none)* | API key created for `rag-backend`. |
 | `HYBRID_CANDIDATES` | No | `20` | Hits contributed by each retriever (vector & BM25) before RRF. |
 | `RERANK_POOL` | No | `12` | Merged candidates scored by LLM reranker. |
@@ -356,6 +392,8 @@ Each service reads its own `.env` file (`NAME=value`, no spaces around `=`, no q
 | :--- | :--- |
 | `TUNNEL_TOKEN` | Cloudflare Tunnel token (only needed for public deployment). |
 
+---
+
 ## API Reference (Gateway, RAG, SSE & Error Codes)
 
 ### Gateway Endpoints (Port `9000`)
@@ -363,12 +401,15 @@ Each service reads its own `.env` file (`NAME=value`, no spaces around `=`, no q
 | Method & Path | Auth | Description |
 | :--- | :--- | :--- |
 | `GET /health` | None | Liveness check (`{"status": "ok"}`). |
+| `GET /demo` | None | Interactive demo UI. |
 | `GET /docs` | None | Scalar interactive documentation. |
-| `POST /v1/chat` | `X-API-Key` | Single LLM completion with cache, failover, and cost tracking. |
-| `POST /v1/chat/stream` | `X-API-Key` | Same as `/v1/chat`, streamed as SSE. |
-| `GET/POST/DELETE /rag/{path}` | `X-API-Key` | Proxies to the RAG backend (not listed in Scalar docs, but active). |
-| `GET /admin/usage` | `X-Admin-Token` | Requests, tokens, estimated cost, cache hit rate, TTFT (by key & model). |
-| `POST /admin/keys` | `X-Admin-Token` | Create an API key over HTTP (`{"name": "...", "rate_limit_per_min": 30}`). |
+| `POST /demo/key` | None | Issues a rate-limited, expiring `demo` key when enabled. |
+| `GET /me` | `X-API-Key` | Returns key role, expiry, and remaining quota (exempt from rate limit). |
+| `POST /v1/chat` | `X-API-Key` | Single LLM completion with cache, failover, and cost tracking (`full` keys only). |
+| `POST /v1/chat/stream` | `X-API-Key` | Streamed LLM completion as SSE (`full` keys only). |
+| `GET/POST/DELETE /rag/{path}` | `X-API-Key` | Proxies to the RAG backend (role/overwrite checks apply; not listed in Scalar docs, but active). |
+| `GET /admin/usage` | `X-Admin-Token` / Bearer | Requests, tokens, estimated cost, cache hit rate, TTFT (by key & model). |
+| `POST /admin/keys` | `X-Admin-Token` | Create an API key over HTTP (`name`, `rate_limit_per_min`, `role`, `expires_hours`, `max_requests`). |
 
 **`/v1/chat` Body:** `prompt` (string, required), `system` (string, optional), `json_mode` (bool, default `false`), `temperature` (0–2, default `0.2`), `use_cache` (bool, default `true`).
 
@@ -377,12 +418,13 @@ Each service reads its own `.env` file (`NAME=value`, no spaces around `=`, no q
 | Path | Description |
 | :--- | :--- |
 | `GET /health` | Liveness check. |
-| `POST /upload` | Multipart form field `file` (`.pdf` or `.txt`). Returns `filename` and `chunks_indexed`. |
+| `POST /upload` | Multipart form field `file` (`.pdf` or `.txt`). Returns `202` with `job_id` (or sync with `?wait=true`). |
+| `GET /jobs/{job_id}` | Polls upload stage and chunk progress. |
 | `GET /documents` | Lists indexed files and chunk counts. |
-| `DELETE /documents/{filename}` | Removes a file from the index (URL-encode spaces as `%20`, `+` as `%2B`). |
+| `DELETE /documents/{filename}` | Removes a file from the index (`full` keys only; URL-encode spaces as `%20`, `+` as `%2B`). |
 | `POST /ask` | Body: `question` (min 3 chars), `top_k` (1–10, default `4`), `mode` (`vector`, `hybrid`, `hybrid_rerank`). |
 | `POST /ask/stream` | Same body; returns plain-text streamed answer ending with `Sources:`. |
-| `POST /search/compare` | Runs all three modes on one question and returns ranked hits + timings. |
+| `POST /search/compare` | Runs `vector`, `hybrid`, and `hybrid_rerank` side by side and returns ranked hits + timings. |
 
 ### SSE Streaming Format (`/v1/chat/stream`)
 
@@ -399,22 +441,25 @@ data: {"provider": "gemini", "model": "gemini-3.5-flash-lite", "cached": false, 
 
 ### Error Codes
 
-- `400`: Bad upload (not `.pdf`/`.txt`, missing file, or scanned PDF with no text).
+- `400`: Bad upload (unsupported file type, missing file, scanned PDF with no text, or size limit exceeded).
 - `401`: Missing or invalid `X-API-Key` or `X-Admin-Token`.
-- `404`: Document not found on delete.
+- `403`: Forbidden for `demo` role (e.g., `DELETE`, `/v1/chat`, or overwriting an existing document).
+- `404`: Document or job not found.
 - `409`: API key name already exists.
 - `422`: Request body validation error.
-- `429`: Per-key rate limit exceeded (check `Retry-After` header).
-- `502`: Upstream failure (all LLM providers failed, RAG backend unreachable, or Gemini rejected request).
+- `429`: Per-key rate limit, quota, or provider quota (`RESOURCE_EXHAUSTED`) exceeded (check `Retry-After` header).
+- `502`: Upstream failure (all LLM providers failed, RAG backend unreachable, or missing provider key).
 
-### Public Deployment with Cloudflare Tunnel
+---
+
+## Public Deployment with Cloudflare Tunnel
 
 Expose the gateway securely with a permanent HTTPS URL without opening router ports. *(Do **not** use `trycloudflare.com` quick tunnels—they do not support SSE streaming.)*
 
 1. Add a domain to Cloudflare (`dash.cloudflare.com`) and wait until it shows **Active**.
 2. Go to **Networking → Tunnels → Create Tunnel**, name it `rag-stack`, choose **Docker**, and copy the token.
 3. Under **Routes → Add route → Published application**, set subdomain `rag`, Type `HTTP`, URL `gateway:9000`. **Never publish `rag-backend`.**
-4. Add `TUNNEL_TOKEN=<your_token>` to the root `.env` file.
+4. Add `TUNNEL_TOKEN=<your_token>` to the root `.env` file and set `TRUST_CLOUDFLARE_HEADERS=true` in the gateway `.env`.
 5. Bind the gateway port to localhost only (`"127.0.0.1:9000:9000"`) and add `cloudflared` to `docker-compose.yml`:
 
    ```yaml
@@ -435,37 +480,44 @@ Expose the gateway securely with a permanent HTTPS URL without opening router po
    docker compose logs cloudflared --tail 20
    ```
 
+---
+
+## Operational Notes & Maintenance
+
+- **Resetting `gateway.db` for a clean demo:** Back up `llm-gateway/llm-gateway/data/gateway.db` to `gateway.db.bak`, delete `gateway.db`, and run `docker compose up -d --force-recreate llm-gateway`. Historical estimated costs in the usage panel are local calculations, not billing invoices.
+- **Embedding quota (`429 RESOURCE_EXHAUSTED`):** `gemini-embedding-001` has separate RPM/TPM limits from chat models; space out uploads/comparisons or add retry/backoff inside `get_embeddings` if hitting per-minute caps.
+
 <details>
 <summary><strong>Day-to-Day Operations, Backups & Key Management</strong></summary>
 
-## Everyday Docker Commands
+### Everyday Docker Commands
 
 - **Start / Rebuild:** `docker compose up -d` / `docker compose up -d --build`
 - **Apply `.env` change:** `docker compose up -d --force-recreate <service>`
 - **Logs:** `docker compose logs -f llm-gateway` (or `rag-backend`, `cloudflared`)
 - **Stop (keeps data):** `docker compose down`
 
-## Managing API Keys (SQLite)
+### Managing API Keys (SQLite)
 
-powershell
-
+```powershell
 # List keys (from inner gateway folder)
-
-python -c "import sqlite3; print(sqlite3.connect('data/gateway.db').execute('select name, rate_limit_per_min, active from api_keys').fetchall())"
+python -c "import sqlite3; print(sqlite3.connect('data/gateway.db').execute('select name, role, rate_limit_per_min, active from api_keys').fetchall())"
 
 # Deactivate a key
-
 python -c "import sqlite3; c=sqlite3.connect('data/gateway.db'); c.execute('update api_keys set active=0 where name=?', ('demo',)); c.commit(); print('done')"
+```
 
 ### Backup & Restore
 
 State lives in `rag-backend/chroma_db` and `llm-gateway/llm-gateway/data/gateway.db` (plus your `.env` files).
-powershell
+
+```powershell
 docker compose down
 New-Item -ItemType Directory -Force backup | Out-Null
 Copy-Item -Recurse rag-backend\chroma_db backup\chroma_db
 Copy-Item llm-gateway\llm-gateway\data\gateway.db backup\gateway.db
 docker compose up -d
+```
 
 </details>
 
@@ -478,6 +530,7 @@ docker compose up -d
 | `Activate.ps1` blocked in PowerShell | Execution policy. | Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. |
 | `python-dotenv could not parse statement` | Malformed `.env` line. | Ensure `NAME=value` with no quotes or stray text. |
 | `502` with `404 NOT_FOUND no longer available` | Google retired the model in `GEMINI_MODEL`. | List available models (see Cheat Sheet), update `.env`, recreate service. |
+| `429 RESOURCE_EXHAUSTED` during upload/compare | `gemini-embedding-001` RPM/TPM limit hit. | Space out uploads/comparisons or add retry/backoff in `get_embeddings`. |
 | `/rag/ask` returns `502 Gateway error` | RAG backend cannot reach gateway or wrong key. | Verify `GATEWAY_URL=http://llm-gateway:9000` (Docker) and `GATEWAY_API_KEY`. |
 | `RuntimeError: Cannot return the results in a contiguous 2D array` | ChromaDB HNSW index inconsistency after heavy deletes. | `docker compose down`, delete `rag-backend/chroma_db`, restart, re-upload. |
 | `curl` in PowerShell fails on inline JSON | PowerShell mangles quotes. | Save JSON to `body.json` and pass `--data "@body.json"`. |
@@ -494,19 +547,18 @@ docker compose up -d
 
 - **Query embedding latency (~0.6 s):** Paid on every query; can be mitigated by caching query embeddings.
 - **LLM reranking (~3.6 s p50):** Delays TTFT in streaming mode; kept opt-in.
-- **Single-instance architecture:** SQLite, local ChromaDB, and in-memory cache/rate-limiter cannot scale horizontally.
+- **Single-instance architecture:** SQLite, local ChromaDB, in-memory job tracking, cache, and rate-limiter cannot scale horizontally.
 - **Fixed-size chunking & no OCR:** 800-char chunks can split tables/sentences; scanned PDFs are unsupported.
 
 ### Suggested Next Work
 
-- **High:** Admin endpoints to list/deactivate keys; read-only key scopes; larger multi-document eval set; CI running both `pytest` suites.
-- **Medium:** Route rerank calls to a faster provider; cache query embeddings; add a small demo UI; OCR & sentence-aware chunking.
-- **Lower:** Redis (cache/rate limits) + Postgres (keys/usage); per-user document collections; always-on cloud hosting (Render/Railway).
+- **High:** Admin endpoints to list/deactivate keys; larger multi-document eval set; Turnstile/CAPTCHA option for `/demo/key`.
+- **Medium:** Route rerank calls to a faster provider; cache query embeddings; OCR & sentence-aware chunking.
+- **Lower:** Redis (cache/rate limits/jobs) + Postgres (keys/usage); per-user document collections; always-on cloud hosting (Render/Railway).
 
 </details>
 
 <details>
-
 <summary><strong>Security Checklist & Handover Smoke Test</strong></summary>
 
 ### Security Checklist
@@ -514,32 +566,34 @@ docker compose up -d
 - Never commit `.env` files, API keys, `ADMIN_TOKEN`, or `TUNNEL_TOKEN` (if leaked in Git history, rotate immediately).
 - Never expose `rag-backend` (port `8000`) publicly.
 - Bind the gateway Docker port to `127.0.0.1:9000:9000` when using Cloudflare Tunnel.
-- Issue low-RPM keys (e.g., `--rpm 10`) to external users and set spending alerts on Gemini/Groq accounts.
+- Issue low-RPM, expiring `demo` keys to external users and set spending alerts on Gemini/Groq accounts.
 
 ### Handover Smoke Test
 
 1. Both `.env` files configured; `docker compose up -d --build` succeeds.
 2. `GET /health` returns `{"status": "ok"}`.
-3. `rag-backend` and `demo` keys created; `GATEWAY_API_KEY` set in `rag-backend/.env`.
-4. Upload a PDF via `/rag/upload` (`chunks_indexed > 0`) and confirm via `/rag/documents`.
-5. Test `/rag/ask` across `vector`, `hybrid`, and `hybrid_rerank` modes with valid page citations.
-6. Test `/rag/ask/stream` (tokens stream gradually, ends with `Sources:`).
-7. Call `/v1/chat` twice with the same prompt; verify second call returns `cached: true` and `0` cost.
-8. Verify `/admin/usage` logs requests, `avg_ttft_ms`, and `rag-backend` under `by_key`.
-9. Both `pytest` suites pass and `python eval/run_eval.py` generates `report.md`.
+3. `rag-backend` (`full`) and `demo` keys created; `GATEWAY_API_KEY` set in `rag-backend/.env`.
+4. Visit `/demo`, request a self-serve demo key, and verify `GET /me` quota display.
+5. Upload a PDF via `/rag/upload` (observe `202` + `/rag/jobs/{job_id}` progress) and confirm via `/rag/documents`.
+6. Test `/rag/ask` across `vector`, `hybrid`, and `hybrid_rerank` modes with valid page citations.
+7. Test `/rag/ask/stream` (tokens stream gradually, ends with `Sources:`).
+8. Call `/v1/chat` twice with a `full` key and the same prompt; verify second call returns `cached: true` and `0` cost.
+9. Verify `/admin/usage` logs requests, `avg_ttft_ms`, and `rag-backend` under `by_key`.
+10. Both `pytest` suites and `tests/frontend` pass, and `python eval/run_eval.py` generates `report.md`.
 
 </details>
 
 <details>
-
 <summary><strong>Appendices: Cheat Sheet, Dependencies & Glossary</strong></summary>
 
 ### Command Cheat Sheet
 
 - **Generate random secret:** `python -c "import secrets; print(secrets.token_urlsafe(32))"`
 - **List available Gemini models** (from `rag-backend` venv):
-  powershell
+
+  ```powershell
   python -c "from google import genai; from app.config import settings; c=genai.Client(api_key=settings.gemini_api_key); [print(m.name) for m in c.models.list()]"
+  ```
 
 ### Core Dependencies
 

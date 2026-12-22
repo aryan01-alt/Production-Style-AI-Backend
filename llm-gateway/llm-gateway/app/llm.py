@@ -1,12 +1,10 @@
 import asyncio
 from app import providers
 from app.config import settings
-
 class AllProvidersFailed(Exception):
     def __init__(self, errors: list[str]):
         super().__init__("; ".join(errors))
         self.errors = errors
-
 async def generate(prompt: str, system: str | None, json_mode: bool, temperature: float):
     errors: list[str] = []
     names = [n.strip() for n in settings.provider_order.split(",") if n.strip()]
@@ -24,7 +22,6 @@ async def generate(prompt: str, system: str | None, json_mode: bool, temperature
         except Exception as exc:  # rate limit, 5xx, timeout, bad key... try the next provider
             errors.append(f"{name}: {type(exc).__name__}: {str(exc)[:200]}")
     raise AllProvidersFailed(errors)
-
 class StreamInterrupted(Exception):
     """A provider failed after it had already sent text, so we cannot switch to another one."""
 async def stream_generate(prompt: str, system: str | None, temperature: float, usage: dict):
