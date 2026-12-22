@@ -487,6 +487,7 @@ Expose the gateway securely with a permanent HTTPS URL without opening router po
 - **Resetting `gateway.db` for a clean demo:** Back up `llm-gateway/llm-gateway/data/gateway.db` to `gateway.db.bak`, delete `gateway.db`, and run `docker compose up -d --force-recreate llm-gateway`. Historical estimated costs in the usage panel are local calculations, not billing invoices.
 - **Embedding quota (`429 RESOURCE_EXHAUSTED`):** `gemini-embedding-001` has separate RPM/TPM limits from chat models; space out uploads/comparisons or add retry/backoff inside `get_embeddings` if hitting per-minute caps.
 
+<!-- markdownlint-disable MD033 -->
 <details>
 <summary><strong>Day-to-Day Operations, Backups & Key Management</strong></summary>
 
