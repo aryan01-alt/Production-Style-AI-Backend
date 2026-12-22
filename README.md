@@ -379,7 +379,7 @@ Each service reads its own `.env` file (`NAME=value`, no spaces around `=`, no q
 | `EMBEDDING_MODEL` | No | `gemini-embedding-001` | Changing this requires deleting `chroma_db/` and re-uploading all docs. |
 | `CHROMA_DIR` | No | `./chroma_db` | Vector database directory. |
 | `EMBED_BATCH_SIZE` | No | `100` | Chunks per embedding API request. |
-| `MAX_UPLOAD_BYTES` | No | `50000000` | Backend upload ceiling (`max_upload_bytes` in `config.py`). |
+| `MAX_UPLOAD_BYTES` | No | `2000000` | Backend upload ceiling (`max_upload_bytes` in `config.py`). |
 | `GATEWAY_URL` | No | *(empty)* | Docker: `http://llm-gateway:9000`. Local: `[http://127.0.0.1:9000](http://127.0.0.1:9000)`. |
 | `GATEWAY_API_KEY` | If URL set | *(none)* | API key created for `rag-backend`. |
 | `HYBRID_CANDIDATES` | No | `20` | Hits contributed by each retriever (vector & BM25) before RRF. |

@@ -1,6 +1,10 @@
 {
   "name": "demo-page-tests",
   "private": true,
-  "scripts": { "test": "node test_demo.js" },
-  "devDependencies": { "jsdom": "^24.0.0" }
+  "scripts": {
+    "test": "node test_demo.js"
+  },
+  "devDependencies": {
+    "jsdom": "^29.1.1"
+  }
 }

@@ -10,22 +10,15 @@ import threading
 import time
 import uuid
 from typing import Literal
-
 from pydantic import BaseModel
-
 log = logging.getLogger("rag.jobs")
-
 MAX_JOBS = 500            # remembered jobs; the oldest finished ones are dropped first
 KEEP_FINISHED_S = 24 * 3600
-
-
 class JobAccepted(BaseModel):
     job_id: str
     status: Literal["queued"] = "queued"
     filename: str
     status_url: str
-
-
 class JobStatus(BaseModel):
     job_id: str
     status: Literal["queued", "running", "done", "failed"]
@@ -40,13 +33,10 @@ class JobStatus(BaseModel):
     created_at: float
     finished_at: float | None = None
     elapsed_s: float
-
-
 class JobStore:
     def __init__(self) -> None:
         self._jobs: dict[str, dict] = {}
         self._lock = threading.Lock()
-
     def create(self, filename: str, size_bytes: int) -> str:
         job_id = uuid.uuid4().hex[:16]
         with self._lock:
@@ -57,12 +47,10 @@ class JobStore:
                 "chunks_indexed": None, "error": None, "created_at": time.time(), "finished_at": None,
             }
         return job_id
-
     def update(self, job_id: str, **fields) -> None:
         with self._lock:
             if job_id in self._jobs:
                 self._jobs[job_id].update(fields)
-
     def get(self, job_id: str) -> dict | None:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -70,8 +58,7 @@ class JobStore:
                 return None
             end = job["finished_at"] or time.time()
             return {**job, "elapsed_s": round(end - job["created_at"], 1)}
-
-    def _prune(self) -> None:  # call with the lock held
+    def _prune(self) -> None:  
         now = time.time()
         for jid in [j for j, v in self._jobs.items() if v["finished_at"] and now - v["finished_at"] > KEEP_FINISHED_S]:
             del self._jobs[jid]
@@ -79,15 +66,10 @@ class JobStore:
             finished = sorted((v["finished_at"], j) for j, v in self._jobs.items() if v["finished_at"])
             for _, jid in finished[: len(self._jobs) - MAX_JOBS + 1]:
                 del self._jobs[jid]
-
-
 store = JobStore()
-
-
 def run_ingest_job(job_id: str, file_bytes: bytes, filename: str) -> None:
     """Runs after the upload response has been sent. Never raises: failures are recorded on the job."""
-    from app import rag_service  # imported here so this module has no import-time side effects
-
+    from app import rag_service  
     store.update(job_id, status="running", stage="reading the file")
     try:
         indexed = rag_service.ingest_document(file_bytes, filename, on_progress=lambda **kw: store.update(job_id, **kw))

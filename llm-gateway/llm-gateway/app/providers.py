@@ -1,6 +1,8 @@
+import inspect
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from typing import Any, cast
 import httpx
 from google import genai
 from google.genai import types
@@ -21,7 +23,6 @@ async def call_gemini(prompt: str, system: str | None, json_mode: bool, temperat
         raise ProviderError("GEMINI_API_KEY is not set")
     if _gemini_client is None:
         _gemini_client = genai.Client(api_key=settings.gemini_api_key)
-
     config = types.GenerateContentConfig(
         system_instruction=system,
         temperature=temperature,
@@ -45,7 +46,6 @@ async def call_groq(prompt: str, system: str | None, json_mode: bool, temperatur
     by changing GROQ_BASE_URL and the key."""
     if not settings.groq_api_key:
         raise ProviderError("GROQ_API_KEY is not set")
-
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
@@ -53,7 +53,6 @@ async def call_groq(prompt: str, system: str | None, json_mode: bool, temperatur
     payload: dict = {"model": settings.groq_model, "messages": messages, "temperature": temperature}
     if json_mode:
         payload["response_format"] = {"type": "json_object"}  
-
     async with httpx.AsyncClient(timeout=settings.provider_timeout_s) as client:
         response = await client.post(
             f"{settings.groq_base_url}/chat/completions",
@@ -71,27 +70,27 @@ async def call_groq(prompt: str, system: str | None, json_mode: bool, temperatur
         input_tokens=usage.get("prompt_tokens", 0),
         output_tokens=usage.get("completion_tokens", 0),
     )
-
 PROVIDERS = {"gemini": call_gemini, "groq": call_groq}
-
-async def stream_gemini(prompt: str, system: str | None, temperature: float, usage: dict) -> AsyncIterator[str]:
+async def stream_gemini(
+    prompt: str, system: str | None, temperature: float, usage: dict
+) -> AsyncIterator[str]:
     global _gemini_client
     if not settings.gemini_api_key:
         raise ProviderError("GEMINI_API_KEY is not set")
     if _gemini_client is None:
         _gemini_client = genai.Client(api_key=settings.gemini_api_key)
     config = types.GenerateContentConfig(system_instruction=system, temperature=temperature)
-    stream = await _gemini_client.aio.models.generate_content_stream(
+    raw_stream: Any = _gemini_client.aio.models.generate_content_stream(
         model=settings.gemini_model, contents=prompt, config=config
     )
-    async for chunk in stream:
+    stream = await raw_stream if inspect.isawaitable(raw_stream) else raw_stream
+    async for chunk in cast(AsyncIterator[Any], stream):
         meta = chunk.usage_metadata
-        if meta:  
+        if meta:
             usage["input_tokens"] = meta.prompt_token_count or usage["input_tokens"]
             usage["output_tokens"] = meta.candidates_token_count or usage["output_tokens"]
         if chunk.text:
             yield chunk.text
-
 async def stream_groq(prompt: str, system: str | None, temperature: float, usage: dict) -> AsyncIterator[str]:
     if not settings.groq_api_key:
         raise ProviderError("GROQ_API_KEY is not set")
@@ -132,8 +131,6 @@ async def stream_groq(prompt: str, system: str | None, temperature: float, usage
                     text = (choices[0].get("delta") or {}).get("content")
                     if text:
                         yield text
-
 STREAMERS = {"gemini": stream_gemini, "groq": stream_groq}
-
 def model_name(provider: str) -> str:
     return {"gemini": settings.gemini_model, "groq": settings.groq_model}.get(provider, provider)

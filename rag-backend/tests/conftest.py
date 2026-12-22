@@ -6,7 +6,6 @@ the tests would create a real ./chroma_db folder in your project.
 """
 import os
 import tempfile
-
 _TMP = tempfile.mkdtemp(prefix="rag-tests-")
 os.environ["CHROMA_DIR"] = os.path.join(_TMP, "chroma_db")
 os.environ["GEMINI_API_KEY"] = "test-key-not-real"

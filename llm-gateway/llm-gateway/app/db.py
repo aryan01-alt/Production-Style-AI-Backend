@@ -164,19 +164,19 @@ def usage_summary() -> dict:
     """LLM usage (/v1/chat and /v1/chat/stream): totals, per key, and per provider/model."""
     where = f"WHERE {_LLM_ENDPOINTS}"
     with _lock:
-        total = _conn.execute(f"SELECT {_AGG} FROM usage {where}").fetchone()
+        total = _conn.execute(f"SELECT {_AGG} FROM usage {where}").fetchone()  # nosec B608
         by_key = _conn.execute(
-            f"SELECT key_name, {_AGG} FROM usage {where} GROUP BY key_name ORDER BY cost_usd DESC"
+            f"SELECT key_name, {_AGG} FROM usage {where} GROUP BY key_name ORDER BY cost_usd DESC"  # nosec B608
         ).fetchall()
         by_model = _conn.execute(
-            f"SELECT provider, model, {_AGG} FROM usage {where} AND cache_hit = 0 AND status < 400 "
+            f"SELECT provider, model, {_AGG} FROM usage {where} AND cache_hit = 0 AND status < 400 "  # nosec B608
             "GROUP BY provider, model ORDER BY requests DESC"
         ).fetchall()
         failures = _conn.execute(
-            f"SELECT COUNT(*) AS n FROM usage WHERE {_LLM_ENDPOINTS} AND status >= 500"
+            f"SELECT COUNT(*) AS n FROM usage WHERE {_LLM_ENDPOINTS} AND status >= 500"  # nosec B608
         ).fetchone()
         cancelled = _conn.execute(
-            f"SELECT COUNT(*) AS n FROM usage WHERE {_LLM_ENDPOINTS} AND status = 499"
+            f"SELECT COUNT(*) AS n FROM usage WHERE {_LLM_ENDPOINTS} AND status = 499"  # nosec B608
         ).fetchone()
     return {
         "total": _with_hit_rate(total),

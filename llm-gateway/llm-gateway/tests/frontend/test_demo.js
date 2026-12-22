@@ -2,11 +2,9 @@ const { JSDOM } = require("jsdom");
 const fs = require("fs");
 const path = require("path");
 const assert = require("assert");
-
 const html = fs.readFileSync(path.join(__dirname, "..", "..", "app", "static", "demo.html"), "utf8").replaceAll("__NONCE__", "testnonce");
 const enc = new TextEncoder();
 const calls = [];
-
 function resp(status, body, headers = {}) {
   const raw = typeof body === "string" ? body : JSON.stringify(body);
   return {
@@ -20,8 +18,6 @@ function streamResp(chunks) {
   let i = 0;
   return { ...resp(200, ""), body: { getReader: () => ({ read: async () => (i < chunks.length ? { done: false, value: enc.encode(chunks[i++]) } : { done: true }) }) } };
 }
-
-// ----- scripted server state
 const S = {
   role: "demo", used: 3, uploadsLeft: 3, docs: [{ filename: "ieee paper.pdf", chunks: 55 }],
   demoKeyStatus: 200, mode401: null, mode403: null, mode429: false, deleteStatus: 200, jobs: [],
@@ -32,7 +28,6 @@ const me = () => S.role === "demo"
       upload: { allowed: true, max_bytes: 2000000, remaining: S.uploadsLeft } }
   : { name: "owner", role: "full", rate_limit_per_min: 1000, expires_at: null, max_requests: null, requests_used: 0 };
 const evil = "It is X [1]. <img src=x onerror=window.__pwned=1> and [2].";
-
 async function fakeFetch(url, opts = {}) {
   calls.push({ url, opts });
   const m = (opts.method || "GET").toUpperCase();
@@ -69,7 +64,6 @@ async function fakeFetch(url, opts = {}) {
   }
   return resp(404, { detail: "not found" });
 }
-
 const dom = new JSDOM(html, {
   runScripts: "dangerously", pretendToBeVisual: true, url: "http://localhost/demo",
   beforeParse(w) {
@@ -84,26 +78,21 @@ const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 const click = async (id, ms) => { $(id).click(); await tick(ms); };
 const fileOf = (name, size) => { const f = new w.File(["x"], name); Object.defineProperty(f, "size", { value: size }); return f; };
 const setFile = (f) => Object.defineProperty($("file"), "files", { value: [f], configurable: true });
-
 (async () => {
   await tick();
   assert.strictEqual($("health").textContent, "Server online");
   await click("ask"); assert.match($("ask-msg").textContent, /Enter your API key/);
-
-  // ---------- 1. one-click demo key
   S.demoKeyStatus = 429; await click("get-demo", 40);
   assert.match($("key-msg").textContent, /already created 2 demo keys.*Try again in about 24 hours/);
   assert.strictEqual($("get-demo").disabled, false, "button usable again after an error");
   S.demoKeyStatus = 200; await click("get-demo", 60);
   assert.strictEqual(w.sessionStorage.getItem("demoKey"), "gw_demo_issued");
   assert.strictEqual($("key-msg").textContent, "Connected.");
-  assert.match($("key-info").textContent, /Demo key \(read-only\): 97 of 100 requests left.*3 uploads left \(max 50 MB\)/);
+  assert.match($("key-info").textContent, /Demo key \(read-only\): 97 of 100 requests left.*3 uploads left \(max 2 MB\)/);
   assert.strictEqual($("docs").children.length, 1);
   assert.strictEqual(d.querySelectorAll("#docs button.danger").length, 0, "no Delete button for demo keys");
   assert.ok(calls.some((c) => c.url === "/me" && c.opts.headers["X-API-Key"] === "gw_demo_issued"));
   assert.ok(calls.find((c) => c.url === "/rag/documents").opts.headers["X-API-Key"] === "gw_demo_issued");
-
-  // ---------- 2. asking, and the "requests left" line updates
   $("stream").checked = false; $("question").value = "What is this about?"; $("mode").value = "hybrid_rerank"; $("topk").value = "3";
   await click("ask", 60);
   assert.deepStrictEqual(JSON.parse(calls.filter((c) => c.url === "/rag/ask").pop().opts.body), { question: "What is this about?", top_k: 3, mode: "hybrid_rerank" });
@@ -114,22 +103,17 @@ const setFile = (f) => Object.defineProperty($("file"), "files", { value: [f], c
   assert.strictEqual(d.querySelectorAll("#result details.cite").length, 2);
   d.querySelector(".cite-ref").click(); assert.ok(d.querySelector('details.cite[data-id="1"]').open);
   assert.match($("key-info").textContent, /96 of 100 requests left/, "remaining requests refreshed after an ask");
-
   $("stream").checked = true; await click("ask", 80);
   assert.ok($("result").textContent.includes("Hello world [1]."));
   assert.match($("result").querySelector("pre.sources").textContent, /\[1\] ieee paper\.pdf, page 7/);
   assert.match($("result").textContent, /First words after .* finished in/);
-
   await click("compare", 60);
   assert.strictEqual(d.querySelectorAll("#compare-out .col").length, 3);
   assert.ok($("compare-out").textContent.includes("<b>bold?</b> text 3"));
   assert.strictEqual(d.querySelectorAll("#compare-out b").length, 0);
-
-  // ---------- 3. uploads for a demo key: limits checked in the page, then a background job is polled
   setFile(fileOf("big.pdf", 3_000_000)); const before = calls.length; await click("upload");
-  assert.match($("upload-msg").textContent, /over 50 MB, the limit for this key/); assert.strictEqual(calls.length, before, "no request for an oversized file");
+  assert.match($("upload-msg").textContent, /over 2 MB, the limit for this key/); assert.strictEqual(calls.length, before, "no request for an oversized file");
   setFile(fileOf("bad.exe", 10)); await click("upload"); assert.match($("upload-msg").textContent, /Only \.pdf and \.txt/);
-
   S.jobs = [
     { job_id: "job42", status: "queued", stage: "waiting to start", chunks_done: 0, chunks_total: null },
     { job_id: "job42", status: "running", stage: "embedding passages", chunks_done: 10, chunks_total: 30 },
@@ -145,18 +129,12 @@ const setFile = (f) => Object.defineProperty($("file"), "files", { value: [f], c
   assert.match($("upload-msg").textContent, /Indexed 30 passages from new\.pdf/);
   assert.ok($("upload-progress").classList.contains("hidden"), "progress bar hidden when finished");
   assert.strictEqual($("upload").disabled, false);
-
-  // a failed job shows its reason
   S.jobs = [{ job_id: "job42", status: "failed", stage: "failed", error: "Could not extract any text from the file (scanned PDFs need OCR)." }];
   setFile(fileOf("scan.pdf", 1000)); await click("upload", 120);
   assert.match($("upload-msg").textContent, /scanned PDFs need OCR/); assert.ok($("upload-progress").classList.contains("hidden"));
-
-  // out of uploads
   S.uploadsLeft = 0; $("key").value = "gw_demo_issued"; await click("save-key", 60);
   setFile(fileOf("again.pdf", 1000)); await click("upload"); assert.match($("upload-msg").textContent, /used all of its uploads/);
   S.uploadsLeft = 3;
-
-  // ---------- 4. a pasted full key can delete; the server still enforces roles
   S.role = "full"; $("key").value = "gw_owner"; await click("save-key", 60);
   assert.strictEqual($("key-msg").textContent, "Connected."); assert.match($("key-info").textContent, /Full-access key/);
   assert.strictEqual(d.querySelectorAll("#docs button.danger").length, 1, "full keys can delete");
@@ -164,8 +142,6 @@ const setFile = (f) => Object.defineProperty($("file"), "files", { value: [f], c
   assert.match($("upload-msg").textContent, /cannot delete documents/);
   S.deleteStatus = 200; d.querySelector("#docs button.danger").click(); await tick(40);
   assert.strictEqual(calls.filter((c) => (c.opts.method || "") === "DELETE").pop().url, "/rag/documents/ieee%20paper.pdf");
-
-  // ---------- 5. error messages
   S.mode401 = "This demo key has expired. Get a new one."; $("question").value = "valid question"; $("stream").checked = false; await click("ask", 40);
   assert.match($("ask-msg").textContent, /This key has expired\. Click "Get free demo key"/);
   S.mode401 = null; S.mode403 = "This demo key has used all of its requests. Get a new one."; await click("ask", 40);
@@ -173,18 +149,13 @@ const setFile = (f) => Object.defineProperty($("file"), "files", { value: [f], c
   S.mode403 = null; S.mode429 = true; await click("ask", 40);
   assert.match($("ask-msg").textContent, /Rate limit exceeded \(10 requests\/min\)\. Try again in 17 seconds\./); S.mode429 = false;
   S.mode401 = "Invalid API key."; await click("ask", 40); assert.match($("ask-msg").textContent, /API key was rejected/); S.mode401 = null;
-
-  // ---------- 6. usage panel and forgetting the key
   $("admin").value = "wrong"; await click("load-usage", 40); assert.match($("usage-msg").textContent, /admin token was rejected/);
   $("admin").value = "adm"; await click("load-usage", 40);
   assert.match($("usage-out").textContent, /\$0\.000812/); assert.match($("usage-out").textContent, /25%/);
   await click("clear-key"); assert.strictEqual(w.sessionStorage.getItem("demoKey"), null); assert.strictEqual($("key-info").textContent, "");
-
-  // ---------- 7. demo keys switched off on the server
   S.demoKeyStatus = 404; await click("get-demo", 40);
   assert.match($("key-msg").textContent, /not enabled on this server/); assert.ok($("get-demo").classList.contains("hidden"));
   assert.match($("demo-hint").textContent, /Ask the owner for a key/);
-
   console.log("ALL DEMO PAGE TESTS PASSED (" + calls.length + " fake requests)");
   process.exit(0);
 })().catch((e) => { console.error("FAILED:", e.message); process.exit(1); });
