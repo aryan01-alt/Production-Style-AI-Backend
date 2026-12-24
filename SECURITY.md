@@ -20,8 +20,14 @@ Instead, report them privately using GitHub's **Security Advisories** feature:
 
 You can expect an initial acknowledgement within **72 hours**, followed by status updates as the issue is investigated and patched.
 
-## Security Scope & Deployment Notes
+## Security Architecture & Deployment Guardrails
 
-- **Private service isolation:** `rag-backend` (port `8000`) has no authentication of its own and must never be exposed publicly. All client traffic must go through `llm-gateway` (port `9000`).
-- **Secrets management:** Never commit `.env` files, API keys, `ADMIN_TOKEN`, or `TUNNEL_TOKEN`.
-- **Static & dependency checks:** Both services are audited with Bandit (`-ll`) and `npm audit` for the `/demo` test suite.
+- **Service isolation:** `rag-backend` has no authentication of its own and stays internal-only (`expose: 8000` in Docker Compose). Never publish port `8000` publicly.
+- **Loopback binding & Tunneling:** `llm-gateway` loads configuration via `env_file:` and binds to `127.0.0.1:9000` when deployed behind a named Cloudflare Tunnel. Enable `TRUST_CLOUDFLARE_HEADERS=true` only in this loopback + tunnel setup so IP-based rate limits read `CF-Connecting-IP` safely.
+- **API keys & role separation:** Keys are stored as SHA-256 hashes in SQLite (`gateway.db`). Self-serve `demo` keys (`POST /demo/key`) are time-limited, quota-capped, and restricted from destructive/admin routes (`403` on `DELETE /rag/documents/...`, `/v1/chat`, and overwriting existing filenames).
+- **Secrets management:** Never commit `.env` files, API keys, `ADMIN_TOKEN`, `TUNNEL_TOKEN`, or `gateway.db`. Rotate credentials immediately if exposed.
+
+## Automated Security Checks
+
+- **Static analysis:** Both `rag-backend` and `llm-gateway` are scanned with Bandit (`-ll`), with inline `# nosec B608` annotations scoped strictly to hardcoded-constant SQL queries in `db.py`.
+- **Dependency auditing:** Frontend test dependencies (`llm-gateway/llm-gateway/tests/frontend`) are audited with `npm audit` alongside `pytest` and demo UI test suites.
