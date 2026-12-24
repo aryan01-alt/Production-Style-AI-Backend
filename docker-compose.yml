@@ -10,7 +10,7 @@ services:
       DB_PATH: /app/data/gateway.db
       RAG_BACKEND_URL: http://rag-backend:8000
     ports:
-      - "9000:9000"
+      - "127.0.0.1:9000:9000"
     volumes:
       - ./llm-gateway/llm-gateway/data:/app/data
     networks:
@@ -32,6 +32,7 @@ services:
     env_file:
       - ./rag-backend/.env
     environment:
+      ANONYMIZED_TELEMETRY: "False"
       CHROMA_DIR: /app/chroma_db
       GATEWAY_URL: http://llm-gateway:9000
     expose:

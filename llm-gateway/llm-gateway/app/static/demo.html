@@ -7,15 +7,33 @@
 <style nonce="__NONCE__">
 :root {
   color-scheme: light dark;
-  --bg: #3f97d1; --card: #4f9e21; --ink: #1d1a26; --muted: #6a647a; --line: #ddd7ea;
-  --accent: #6b5b95; --accent-ink: #ffffff; --soft: #f1ecf8; --code: #f4f2f8;
-  --ok: #1e7a46; --warn: #8a5300; --bad: #b3261e;
+  --bg: #ffffff;
+  --card: #dc2626;
+  --ink: #ffffff;
+  --muted: #ffe4e6;
+  --line: #991b1b;
+  --accent: #2563eb;
+  --accent-ink: #ffffff;
+  --soft: #b91c1c;
+  --code: #7f1d1d;
+  --ok: #16a34a;
+  --warn: #d97706;
+  --bad: #fef08a;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #14121a; --card: #1d1a26; --ink: #ece9f4; --muted: #a39db4; --line: #383349;
-    --accent: #a592d6; --accent-ink: #14121a; --soft: #2a2538; --code: #241f30;
-    --ok: #5fcf8c; --warn: #e0a23a; --bad: #ff8a80;
+    --bg: #ffffff;
+    --card: #b91c1c;
+    --ink: #ffffff;
+    --muted: #fecdd3;
+    --line: #7f1d1d;
+    --accent: #3b82f6;
+    --accent-ink: #ffffff;
+    --soft: #991b1b;
+    --code: #450a0a;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --bad: #fde047;
   }
 }
 * { box-sizing: border-box; }
@@ -30,20 +48,22 @@ main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; display: grid
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
 label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px; }
 input[type=password], input[type=text], input[type=number], select, textarea {
-  width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--ink); font: inherit;
+  width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--code); color: var(--ink); font: inherit;
 }
 textarea { min-height: 84px; resize: vertical; }
 input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button { font: inherit; padding: 8px 14px; border-radius: 7px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); cursor: pointer; }
-button.secondary { background: transparent; color: var(--accent); }
-button.danger { background: transparent; color: var(--bad); border-color: var(--bad); padding: 3px 9px; font-size: 13px; }
+button.secondary { background: var(--soft); color: var(--ink); border-color: var(--accent); }
+button.danger { background: var(--code); color: var(--bad); border-color: var(--bad); padding: 3px 9px; font-size: 13px; }
 button:disabled { opacity: .55; cursor: not-allowed; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
 .row > .grow { flex: 1 1 140px; }
-.pill { display: inline-block; font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--soft); }
-.pill.ok { color: var(--ok); border-color: var(--ok); } .pill.bad { color: var(--bad); border-color: var(--bad); } .pill.warn { color: var(--warn); border-color: var(--warn); }
+.pill { display: inline-block; font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--soft); color: var(--ink); }
+.pill.ok { color: #dcfce7; border-color: var(--ok); background: #14532d; }
+.pill.bad { color: var(--bad); border-color: var(--bad); background: var(--code); }
+.pill.warn { color: #fef3c7; border-color: var(--warn); background: #78350f; }
 .msg { margin-top: 8px; font-size: 13px; min-height: 18px; }
-.msg.ok { color: var(--ok); } .msg.bad { color: var(--bad); } .msg.info { color: var(--muted); }
+.msg.ok { color: #dcfce7; } .msg.bad { color: var(--bad); } .msg.info { color: var(--muted); }
 ul.docs { list-style: none; margin: 10px 0 0; padding: 0; }
 ul.docs li { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--line); }
 ul.docs .name { overflow-wrap: anywhere; } ul.docs .meta { color: var(--muted); font-size: 12px; }
@@ -51,17 +71,17 @@ ul.docs .name { overflow-wrap: anywhere; } ul.docs .meta { color: var(--muted); 
 .chips button { font-size: 12px; padding: 3px 9px; border-radius: 999px; }
 .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .answer { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); border-radius: 8px; padding: 12px; margin-top: 10px; }
-.cite-ref { font-size: 11px; vertical-align: super; color: var(--accent); cursor: pointer; font-weight: 700; }
+.cite-ref { font-size: 11px; vertical-align: super; color: #93c5fd; cursor: pointer; font-weight: 700; }
 .badge { font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 6px; }
-.badge.high { background: var(--ok); color: var(--bg); } .badge.medium { background: var(--warn); color: var(--bg); } .badge.low { background: var(--bad); color: var(--bg); }
-details.cite { border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; background: var(--card); }
+.badge.high { background: var(--ok); color: #ffffff; } .badge.medium { background: var(--warn); color: #ffffff; } .badge.low { background: #1d4ed8; color: #ffffff; }
+details.cite { border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; background: var(--soft); }
 details.cite summary { cursor: pointer; padding: 8px 10px; font-size: 13px; }
 details.cite pre, pre.sources { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code); border-radius: 0 0 8px 8px; font: 12px/1.45 ui-monospace, Consolas, monospace; }
 pre.sources { border-radius: 8px; margin-top: 8px; }
 .timing { color: var(--muted); font-size: 12px; margin-top: 8px; }
 .cols { display: grid; gap: 12px; grid-template-columns: repeat(3, 1fr); margin-top: 10px; }
 @media (max-width: 820px) { .cols { grid-template-columns: 1fr; } }
-.col { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--bg); }
+.col { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--soft); }
 .col h3 { margin: 0 0 6px; font-size: 14px; display: flex; justify-content: space-between; gap: 6px; }
 .col ol { margin: 0; padding-left: 20px; } .col li { margin-bottom: 8px; font-size: 13px; }
 .col .snip { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -69,7 +89,7 @@ table { border-collapse: collapse; width: 100%; font-size: 13px; margin-top: 8px
 th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); } th { color: var(--muted); font-weight: 600; }
 .stats { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-top: 8px; }
 .stat { background: var(--soft); border-radius: 8px; padding: 8px 10px; } .stat b { display: block; font-size: 18px; } .stat span { color: var(--muted); font-size: 12px; }
-footer { color: var(--muted); font-size: 12px; text-align: center; padding: 0 16px 28px; }
+footer { color: #334155; font-size: 12px; text-align: center; padding: 0 16px 28px; }
 a { color: var(--accent); }
 .hidden { display: none !important; }
 progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent); }
@@ -180,7 +200,6 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
   const state = { key: "", admin: "", ctrl: null, me: null };
   try { state.key = sessionStorage.getItem("demoKey") || ""; state.admin = sessionStorage.getItem("demoAdmin") || ""; } catch (_) {}
 
-  // Build DOM nodes only with textContent, so text from documents or the model can never run as HTML.
   function el(tag, props, ...kids) {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(props || {})) {
@@ -201,7 +220,6 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
   };
   const SAMPLES = ["What is this document about?", "Summarize the main findings.", "What limitations are mentioned?"];
 
-  // ---------- API helper
   function friendly(status, detail, retry) {
     if (status === 401) {
       return /expired/i.test(detail) ? 'This key has expired. Click "Get free demo key" for a new one.' : "The API key was rejected. Check it and save again.";
@@ -244,7 +262,6 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
   };
   const busy = (ids, on) => ids.forEach((i) => { $(i).disabled = on; });
 
-  // ---------- health
   async function checkHealth() {
     const pill = $("health");
     try {
@@ -256,7 +273,6 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
     }
   }
 
-  // ---------- key
   const persistKey = () => { try { sessionStorage.setItem("demoKey", state.key); } catch (_) {} };
 
   async function loadMe() {
@@ -272,7 +288,7 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
       return null;
     }
   }
-  async function refreshMe() { // quietly update the "requests left" line
+  async function refreshMe() {
     if (!state.key) return;
     try {
       const res = await fetch("/me", { headers: { "X-API-Key": state.key } });
@@ -327,7 +343,6 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
     clear($("docs")); $("docs-empty").classList.remove("hidden");
   }
 
-  // ---------- documents
   async function refreshDocs() {
     if (needKey("key-msg")) return false;
     try {
@@ -379,7 +394,7 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
     try {
       const fd = new FormData(); fd.append("file", f);
       const out = await (await api("/rag/upload", { method: "POST", body: fd })).json();
-      const done = out.job_id ? await trackJob(out.job_id) : out; // older servers answer directly
+      const done = out.job_id ? await trackJob(out.job_id) : out;
       setMsg("upload-msg", "Indexed " + done.chunks_indexed + " passages from " + (done.filename || f.name) + ".", "ok");
       $("file").value = "";
       await refreshDocs();
@@ -396,7 +411,6 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
     } catch (e) { setMsg("upload-msg", e.message, "bad"); }
   }
 
-  // ---------- answers
   function withRefs(text, onRef) {
     const frag = document.createDocumentFragment();
     for (const part of text.split(/(\[\d+\])/)) {
@@ -483,7 +497,6 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
     setMsg("ask-msg", "", "info");
   }
 
-  // ---------- compare
   async function compare() {
     if (needKey("ask-msg")) return;
     const question = $("question").value.trim();
@@ -512,7 +525,6 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
     busy(["ask", "compare"], false);
   }
 
-  // ---------- usage (admin)
   async function loadUsage() {
     state.admin = $("admin").value.trim() || state.admin;
     try { sessionStorage.setItem("demoAdmin", state.admin); } catch (_) {}
@@ -538,7 +550,6 @@ progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent
     } catch (e) { setMsg("usage-msg", e.message, "bad"); }
   }
 
-  // ---------- wire up
   $("get-demo").addEventListener("click", getDemoKey);
   $("save-key").addEventListener("click", saveKey);
   $("clear-key").addEventListener("click", forgetKey);
